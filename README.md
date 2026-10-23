@@ -20,7 +20,7 @@
 
 1. 克隆仓库
 ```bash
-git clone https://github.com/xiaolinbaba/webfly.git
+git clone https://github.com/ElioGrove/elio-webfly.git
 cd webfly
 ```
 
@@ -118,7 +118,7 @@ MIT License
 
 ## 👨‍💻 作者
 
-[@xiaolinbaba](https://github.com/xiaolinbaba)
+[@ElioGrove](https://github.com/ElioGrove)
 
 ---
 
