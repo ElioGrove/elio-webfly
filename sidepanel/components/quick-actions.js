@@ -4,49 +4,64 @@
 const QuickActions = {
     container: null,
     prompts: [],
+    disabled: false,
 
-    // 初始化
     async init() {
         this.container = document.getElementById('quick-actions-container');
         await this.loadPrompts();
         this.render();
     },
 
-    // 加载 Prompts
     async loadPrompts() {
         this.prompts = await Storage.getPrompts();
     },
 
-    // 渲染快捷操作按钮
+    setDisabled(disabled) {
+        this.disabled = Boolean(disabled);
+        if (!this.container) return;
+        this.container.querySelectorAll('.quick-action-btn').forEach(btn => {
+            btn.disabled = this.disabled;
+        });
+    },
+
     render() {
+        if (!this.container) return;
         this.container.innerHTML = '';
 
-        // 渲染每个 Prompt 按钮
         this.prompts.forEach(prompt => {
             const btn = document.createElement('button');
+            btn.type = 'button';
             btn.className = 'quick-action-btn';
             btn.title = prompt.name;
-            btn.textContent = prompt.name;
+            btn.disabled = this.disabled;
+
+            if (prompt.icon) {
+                const iconSpan = document.createElement('span');
+                iconSpan.className = 'quick-action-icon';
+                iconSpan.textContent = prompt.icon;
+                btn.appendChild(iconSpan);
+            }
+
+            const nameSpan = document.createElement('span');
+            nameSpan.textContent = prompt.name;
+            btn.appendChild(nameSpan);
 
             btn.addEventListener('click', () => this.executePrompt(prompt));
-
             this.container.appendChild(btn);
         });
     },
 
-    // 执行 Prompt
     async executePrompt(prompt) {
+        if (this.disabled) return;
         if (window.Chat) {
             await Chat.sendWithPrompt(prompt);
         }
     },
 
-    // 刷新
     async refresh() {
         await this.loadPrompts();
         this.render();
     }
 };
 
-// 导出
 window.QuickActions = QuickActions;

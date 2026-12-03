@@ -10,52 +10,61 @@
 
 <body>
   <div id="app">
-    <!-- 头部 -->
+    <!-- 顶部栏 -->
     <header class="header">
       <div class="header-left">
-        <button id="copy-link-btn" class="icon-btn" title="复制标题和链接">
-          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+        <div class="model-switcher-wrapper">
+          <button id="model-switcher-btn" class="model-switcher-btn" type="button" title="切换模型或提供商">
+            <span class="model-switcher-icon" id="active-provider-icon">✨</span>
+            <span class="model-switcher-name" id="active-model-name">未配置模型</span>
+            <svg class="chevron-icon" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5">
+              <polyline points="6 9 12 15 18 9"></polyline>
+            </svg>
+          </button>
+          <div id="model-switcher-menu" class="model-switcher-menu hidden">
+            <!-- 动态填充 -->
+          </div>
+        </div>
+      </div>
+
+      <div class="header-right">
+        <button id="copy-link-btn" class="icon-btn" type="button" title="复制页面标题和链接">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
             <path d="M10 13a5 5 0 0 0 7.07 0l3.54-3.54a5 5 0 0 0-7.07-7.07L11 4"></path>
             <path d="M14 11a5 5 0 0 0-7.07 0L3.39 14.54a5 5 0 1 0 7.07 7.07L13 20"></path>
           </svg>
         </button>
-        <button id="copy-markdown-link-btn" class="icon-btn" title="复制 Markdown 链接">
-          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+        <button id="copy-markdown-link-btn" class="icon-btn" type="button" title="复制 Markdown 链接">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
             <path d="M10 13a5 5 0 0 0 7.07 0l2.12-2.12a5 5 0 0 0-7.07-7.07L10 6"></path>
             <path d="M14 11a5 5 0 0 0-7.07 0l-2.12 2.12a5 5 0 0 0 7.07 7.07L14 18"></path>
             <path d="M8 4H4v4"></path>
             <path d="M16 20h4v-4"></path>
           </svg>
         </button>
-      </div>
-      <div class="header-right">
-        <button id="copy-page-btn" class="icon-btn" title="复制页面内容">
-          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+        <button id="copy-page-btn" class="icon-btn" type="button" title="复制提取的页面正文">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
             <rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect>
             <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path>
           </svg>
         </button>
-        <button id="download-icon-btn" class="icon-btn" title="下载当前标签页图标">
-          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+        <button id="download-icon-btn" class="icon-btn" type="button" title="下载当前标签页图标">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
             <path d="M12 3v12"></path>
             <path d="M7 10l5 5 5-5"></path>
             <path d="M5 21h14"></path>
           </svg>
         </button>
-        <button id="clear-chat-btn" class="icon-btn" title="清空对话">
-          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+        <button id="clear-chat-btn" class="icon-btn" type="button" title="清空当前页面对话">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
             <polyline points="3,6 5,6 21,6"></polyline>
-            <path
-              d="M19,6 L19,20 C19,21.1 18.1,22 17,22 L7,22 C5.9,22 5,21.1 5,20 L5,6 M8,6 L8,4 C8,2.9 8.9,2 10,2 L14,2 C15.1,2 16,2.9 16,4 L16,6">
-            </path>
+            <path d="M19,6 L19,20 C19,21.1 18.1,22 17,22 L7,22 C5.9,22 5,21.1 5,20 L5,6 M8,6 L8,4 C8,2.9 8.9,2 10,2 L14,2 C15.1,2 16,2.9 16,4 L16,6"></path>
           </svg>
         </button>
-        <button id="settings-btn" class="icon-btn" title="设置">
-          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+        <button id="settings-btn" class="icon-btn" type="button" title="设置">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
             <circle cx="12" cy="12" r="3"></circle>
-            <path
-              d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z">
-            </path>
+            <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"></path>
           </svg>
         </button>
       </div>
@@ -63,64 +72,82 @@
 
     <!-- 聊天消息区域 -->
     <div id="messages" class="messages">
-      <div class="welcome-message">
-        <!-- 欢迎内容可动态填充或保持空，视设计而定 -->
-      </div>
+      <div class="welcome-message"></div>
     </div>
 
-    <!-- 悬浮底部区域 -->
-    <div class="floating-footer">
+    <!-- 底部交互区（非重叠弹性布局） -->
+    <div class="chat-footer">
       <!-- 页面上下文卡片 -->
       <div id="page-context-card" class="page-context-card">
         <div class="page-context-left">
-          <div class="page-context-icon">
-            <!-- 默认图标或Favicon -->
+          <div class="page-context-icon" id="page-favicon">
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
               <path d="M13 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9z"></path>
               <polyline points="13 2 13 9 20 9"></polyline>
             </svg>
           </div>
           <div class="page-context-info">
-            <div class="page-title" id="page-title">加载中...</div>
-            <div class="page-url" id="page-url">...</div>
+            <div class="page-title" id="page-title">正在读取当前页面...</div>
+            <div class="page-meta" id="page-meta">...</div>
           </div>
         </div>
-        <button id="close-context-btn" class="close-context-btn" title="隐藏上下文">
-          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-            <line x1="18" y1="6" x2="6" y2="18"></line>
-            <line x1="6" y1="6" x2="18" y2="18"></line>
-          </svg>
-        </button>
+        <div class="page-context-actions">
+          <button id="refresh-context-btn" class="context-mini-btn" type="button" title="重新提取页面内容">
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <polyline points="23 4 23 10 17 10"></polyline>
+              <path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"></path>
+            </svg>
+          </button>
+          <button id="toggle-context-btn" class="context-mini-btn" type="button" title="暂不携带当前页面上下文">
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <line x1="18" y1="6" x2="6" y2="18"></line>
+              <line x1="6" y1="6" x2="18" y2="18"></line>
+            </svg>
+          </button>
+        </div>
+      </div>
+
+      <!-- 关闭页面上下文后的快速恢复条 -->
+      <div id="context-restore-bar" class="context-restore-bar hidden">
+        <span>已暂停携带网页正文（自由对话模式）</span>
+        <button id="restore-context-btn" class="text-link-btn" type="button">重新关联当前页</button>
       </div>
 
       <!-- 输入卡片 -->
       <div class="input-card">
-        <textarea id="user-input" placeholder="您想要做什么?" rows="1"></textarea>
+        <textarea id="user-input" placeholder="针对当前网页提问，或直接对话… (Enter 发送，Shift+Enter 换行)" rows="1"></textarea>
 
-        <div class="input-toolbar">
-          <button id="send-btn" class="send-btn-square" title="发送">
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-              <line x1="22" y1="2" x2="11" y2="13"></line>
-              <polygon points="22 2 15 22 11 13 2 9 22 2"></polygon>
-            </svg>
-          </button>
+        <div class="input-bottom-row">
+          <div class="input-bottom-left">
+            <button id="thinking-toggle-btn" class="thinking-toggle-btn hidden" type="button" title="切换 Qwen 深度思考模式">
+              <span class="thinking-dot"></span>
+              <span class="thinking-label">深度思考</span>
+            </button>
+          </div>
+          <div class="input-bottom-right">
+            <button id="send-btn" class="send-btn-square" type="button" title="发送消息">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2">
+                <line x1="22" y1="2" x2="11" y2="13"></line>
+                <polygon points="22 2 15 22 11 13 2 9 22 2"></polygon>
+              </svg>
+            </button>
+          </div>
         </div>
 
         <!-- 快捷操作栏 -->
-        <div class="quick-actions-container" id="quick-actions-container">
-          <!-- 动态生成 -->
-        </div>
+        <div class="quick-actions-container" id="quick-actions-container"></div>
       </div>
     </div>
-
   </div>
 
-  <!-- 设置面板 (保持原样结构，样式可能会微调但结构通用) -->
+  <!-- Toast 提示容器 -->
+  <div id="toast-container" class="toast-container"></div>
+
+  <!-- 设置面板 -->
   <div id="settings-panel" class="settings-panel hidden">
-    <!-- ... 保持原有结构 ... -->
     <div class="settings-header">
-      <button id="back-btn" class="icon-btn">
-        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+      <button id="back-btn" class="icon-btn" type="button" title="返回对话">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
           <path d="M19 12H5M12 19l-7-7 7-7" />
         </svg>
       </button>
@@ -129,52 +156,88 @@
 
     <div class="settings-content">
       <div class="settings-tabs">
-        <button class="tab-btn active" data-tab="providers">模型提供商</button>
-        <button class="tab-btn" data-tab="prompts">快捷操作</button>
-        <button class="tab-btn" data-tab="about">关于</button>
+        <button class="tab-btn active" type="button" data-tab="providers">模型配置</button>
+        <button class="tab-btn" type="button" data-tab="prompts">快捷操作</button>
+        <button class="tab-btn" type="button" data-tab="preferences">偏好</button>
+        <button class="tab-btn" type="button" data-tab="about">关于</button>
       </div>
 
+      <!-- 模型提供商 -->
       <div id="tab-providers" class="tab-content active">
         <div class="section">
-          <div id="providers-list" class="providers-list">
-            <!-- 动态生成 -->
-          </div>
-          <button id="add-provider-btn" class="add-btn">
+          <div id="providers-list" class="providers-list"></div>
+          <button id="add-provider-btn" class="add-btn" type="button">
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
               <line x1="12" y1="5" x2="12" y2="19"></line>
               <line x1="5" y1="12" x2="19" y2="12"></line>
             </svg>
-            添加提供商
+            添加模型提供商
           </button>
         </div>
       </div>
 
+      <!-- 快捷操作 -->
       <div id="tab-prompts" class="tab-content">
         <div class="section">
-          <button id="add-prompt-btn" class="add-btn">
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-              <line x1="12" y1="5" x2="12" y2="19"></line>
-              <line x1="5" y1="12" x2="19" y2="12"></line>
-            </svg>
-            创建快捷操作
-          </button>
-          <div id="prompts-list" class="prompts-list">
-            <!-- 动态生成 -->
+          <div class="section-toolbar">
+            <button id="add-prompt-btn" class="add-btn" type="button">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                <line x1="12" y1="5" x2="12" y2="19"></line>
+                <line x1="5" y1="12" x2="19" y2="12"></line>
+              </svg>
+              创建快捷操作
+            </button>
+            <button id="reset-prompts-btn" class="btn-secondary btn-sm" type="button">恢复默认</button>
+          </div>
+          <div id="prompts-list" class="prompts-list"></div>
+        </div>
+      </div>
+
+      <!-- 偏好设置 -->
+      <div id="tab-preferences" class="tab-content">
+        <div class="section">
+          <div class="pref-card">
+            <div class="form-group">
+              <label for="theme-select">外观主题</label>
+              <select id="theme-select">
+                <option value="auto">跟随系统</option>
+                <option value="light">浅色模式</option>
+                <option value="dark">深色模式</option>
+              </select>
+            </div>
+            <div class="form-group">
+              <label for="context-max-chars">单页发送正文上限</label>
+              <select id="context-max-chars">
+                <option value="12000">精简（约 12,000 字，更省 Token）</option>
+                <option value="24000">均衡（约 24,000 字，推荐）</option>
+                <option value="40000">完整（约 40,000 字，适合长文）</option>
+              </select>
+              <p class="form-hint">控制自动附带网页正文或快捷操作时的最大字符数，避免超长网页消耗过多 Token。</p>
+            </div>
+            <div class="form-group">
+              <label>对话缓存管理</label>
+              <button id="clear-all-history-btn" class="btn-secondary" type="button">清空全部网页对话历史</button>
+              <p class="form-hint">历史记录仅保存在本地浏览器，最多自动保留最近 60 个网页。</p>
+            </div>
           </div>
         </div>
       </div>
 
+      <!-- 关于 -->
       <div id="tab-about" class="tab-content">
         <div class="section">
           <div class="about-info">
             <img class="about-logo" src="../icons/icon128.png" alt="WebFly" />
             <h3>WebFly</h3>
-            <p class="version">版本 1.0.0</p>
-            <p class="description">通过 AI 模型智能处理网页内容</p>
+            <p class="version">版本 2.0.0</p>
+            <p class="description">轻量高效的 Chrome AI 侧边栏助手，深度适配 DeepSeek 与通义千问 (Qwen)。</p>
             <div class="about-links">
-              <a href="https://github.com" target="_blank">GitHub</a>
+              <a href="https://github.com/ElioGrove/elio-webfly" target="_blank" rel="noopener noreferrer">GitHub 仓库</a>
               <span class="divider">·</span>
-              <a href="#" id="privacy-link">隐私政策</a>
+              <a href="#" id="privacy-link">隐私说明</a>
+            </div>
+            <div id="privacy-details" class="privacy-details hidden">
+              <p><strong>隐私承诺：</strong>所有 API Key、模型配置和对话历史均仅存储在你的本地浏览器中，不会上传到任何第三方中转服务器。网页正文仅在你发起提问或点击快捷操作时发送给你自己配置的模型接口。</p>
             </div>
           </div>
         </div>
@@ -182,75 +245,125 @@
     </div>
   </div>
 
-  <!-- 模态框 (保持原有结构，仅确保 ID 对应) -->
+  <!-- 添加/编辑模型提供商模态框 -->
   <div id="provider-modal" class="modal hidden">
     <div class="modal-overlay"></div>
     <div class="modal-content">
       <div class="modal-header">
         <h3 id="provider-modal-title">添加模型提供商</h3>
-        <button class="modal-close" id="close-provider-modal">×</button>
+        <button class="modal-close" id="close-provider-modal" type="button">×</button>
       </div>
       <div class="modal-body">
         <div class="form-group">
-          <label>提供商类型</label>
+          <label for="provider-type">提供商类型</label>
           <select id="provider-type">
-            <option value="openai">OpenAI</option>
-            <option value="gemini">Gemini (Google)</option>
-            <option value="deepseek">DeepSeek</option>
-            <option value="qwen">通义千问 (Qwen)</option>
-            <option value="openrouter">OpenRouter</option>
-            <option value="custom">自定义</option>
+            <option value="deepseek">🔮 DeepSeek</option>
+            <option value="qwen">🌟 通义千问 (Qwen / DashScope)</option>
+            <option value="openai">🤖 OpenAI</option>
+            <option value="gemini">✨ Gemini (Google)</option>
+            <option value="openrouter">🔄 OpenRouter</option>
+            <option value="custom">⚙️ 自定义 OpenAI 兼容</option>
+          </select>
+          <p class="form-hint" id="provider-modal-hint"></p>
+        </div>
+
+        <div class="form-group">
+          <label for="provider-custom-name">显示名称</label>
+          <input type="text" id="provider-custom-name" placeholder="例如：通义千问 / DeepSeek">
+        </div>
+
+        <div class="form-group">
+          <label for="provider-base-url">API Base URL</label>
+          <input type="text" id="provider-base-url" placeholder="https://api.deepseek.com/v1">
+          <div id="base-url-presets" class="chip-group hidden"></div>
+        </div>
+
+        <div class="form-group">
+          <label for="provider-api-key">API Key</label>
+          <div class="input-with-action">
+            <input type="password" id="provider-api-key" placeholder="sk-..." autocomplete="off">
+            <button type="button" id="toggle-api-key-visibility" class="inline-action-btn" title="显示/隐藏密钥">显示</button>
+          </div>
+        </div>
+
+        <div class="form-group">
+          <div class="label-row">
+            <label for="provider-model">默认模型</label>
+            <button type="button" id="fetch-models-btn" class="text-link-btn">获取可用模型</button>
+          </div>
+          <input type="text" id="provider-model" placeholder="如 qwen3.8-plus 或 deepseek-chat" autocomplete="off">
+          <div id="model-suggestions" class="chip-group"></div>
+        </div>
+
+        <div class="form-group hidden" id="thinking-mode-group">
+          <label for="provider-thinking-mode">思考模式（Qwen3 / Qwen3.8 混合推理）</label>
+          <select id="provider-thinking-mode">
+            <option value="auto">自动（默认关闭以加速响应，可在聊天框一键开启）</option>
+            <option value="off">始终关闭（快速直出答案）</option>
+            <option value="on">默认开启深度思考（展示思考过程）</option>
           </select>
         </div>
-        <div class="form-group" id="custom-name-group" style="display:none;">
-          <label>自定义名称</label>
-          <input type="text" id="provider-custom-name" placeholder="例如：My API">
-        </div>
-        <div class="form-group" id="custom-url-group" style="display:none;">
-          <label>API Base URL</label>
-          <input type="text" id="provider-base-url" placeholder="https://api.example.com/v1">
-        </div>
-        <div class="form-group">
-          <label>API Key</label>
-          <input type="password" id="provider-api-key" placeholder="sk-...">
-        </div>
-        <div class="form-group">
-          <label>默认模型</label>
-          <input type="text" id="provider-model" placeholder="gpt-4o-mini">
-        </div>
+
+        <div id="provider-test-status" class="status-banner hidden"></div>
       </div>
-      <div class="modal-footer">
-        <button class="btn-secondary" id="cancel-provider">取消</button>
-        <button class="btn-primary" id="save-provider">保存</button>
+      <div class="modal-footer modal-footer-between">
+        <button class="btn-secondary" id="test-provider-btn" type="button">测试连接</button>
+        <div class="modal-footer-right">
+          <button class="btn-secondary" id="cancel-provider" type="button">取消</button>
+          <button class="btn-primary" id="save-provider" type="button">保存</button>
+        </div>
       </div>
     </div>
   </div>
 
+  <!-- 添加/编辑快捷操作模态框 -->
   <div id="prompt-modal" class="modal hidden">
     <div class="modal-overlay"></div>
     <div class="modal-content">
       <div class="modal-header">
         <h3 id="prompt-modal-title">创建快捷操作</h3>
-        <button class="modal-close" id="close-prompt-modal">×</button>
+        <button class="modal-close" id="close-prompt-modal" type="button">×</button>
       </div>
       <div class="modal-body">
-        <div class="form-group">
-          <label>名称</label>
-          <input type="text" id="prompt-name" placeholder="例如：总结">
+        <div class="form-row-inline">
+          <div class="form-group form-group-icon">
+            <label for="prompt-icon">图标</label>
+            <input type="text" id="prompt-icon" placeholder="📝" maxlength="4">
+          </div>
+          <div class="form-group form-group-grow">
+            <label for="prompt-name">名称</label>
+            <input type="text" id="prompt-name" placeholder="例如：总结">
+          </div>
         </div>
         <div class="form-group">
-          <label>Prompt 内容</label>
-          <textarea id="prompt-content" rows="6"
-            placeholder="请总结以下网页内容...&#10;&#10;使用 {{content}} 插入网页内容&#10;使用 {{selection}} 插入选中文本"></textarea>
-          <p class="form-hint">可用变量：<code>{{content}}</code> 网页内容，<code>{{selection}}</code> 选中文本，<code>{{title}}</code>
-            页面标题，<code>{{url}}</code> 页面URL</p>
+          <label for="prompt-content">Prompt 内容</label>
+          <textarea id="prompt-content" rows="6" placeholder="请总结以下网页内容...&#10;&#10;使用 {{content}} 插入网页内容&#10;使用 {{selection}} 插入选中文本"></textarea>
+          <p class="form-hint">可用变量：<code>{{content}}</code> 网页正文，<code>{{selection}}</code> 选中文本，<code>{{title}}</code> 页面标题，<code>{{url}}</code> 页面链接</p>
+        </div>
+        <div id="prompt-form-error" class="status-banner error hidden"></div>
+      </div>
+      <div class="modal-footer modal-footer-between">
+        <button class="btn-danger" id="delete-prompt" type="button" style="display:none;">删除</button>
+        <div class="modal-footer-right">
+          <button class="btn-secondary" id="cancel-prompt" type="button">取消</button>
+          <button class="btn-primary" id="save-prompt" type="button">保存</button>
         </div>
       </div>
-      <div class="modal-footer">
-        <button class="btn-secondary" id="cancel-prompt">取消</button>
-        <button class="btn-danger" id="delete-prompt" style="display:none;">删除</button>
-        <button class="btn-primary" id="save-prompt">保存</button>
+    </div>
+  </div>
+
+  <!-- Mermaid 放大预览模态框 -->
+  <div id="mermaid-modal" class="modal hidden">
+    <div class="modal-overlay"></div>
+    <div class="modal-content modal-wide">
+      <div class="modal-header">
+        <h3>Mermaid 图表预览</h3>
+        <div class="modal-header-actions">
+          <button class="btn-secondary btn-sm" id="mermaid-modal-copy" type="button">复制源码</button>
+          <button class="modal-close" id="close-mermaid-modal" type="button">×</button>
+        </div>
       </div>
+      <div class="modal-body mermaid-modal-body" id="mermaid-modal-body"></div>
     </div>
   </div>
 

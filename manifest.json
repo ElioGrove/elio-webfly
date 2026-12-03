@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "WebFly - AI 网页助手",
-  "version": "1.0.0",
-  "description": "通过 AI 模型智能处理网页内容，支持总结、翻译、问答等功能",
+  "version": "2.0.0",
+  "description": "通过 DeepSeek、通义千问 (Qwen)、OpenAI 等 AI 模型智能阅读、总结、翻译与对话网页内容",
   "icons": {
     "16": "icons/icon16.png",
     "32": "icons/icon32.png",
@@ -13,7 +13,8 @@
     "activeTab",
     "storage",
     "sidePanel",
-    "scripting"
+    "scripting",
+    "contextMenus"
   ],
   "host_permissions": [
     "<all_urls>"

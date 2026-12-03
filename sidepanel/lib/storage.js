@@ -1,7 +1,11 @@
 // WebFly Storage Module
-// Chrome Storage API 封装
+// Chrome Storage API 封装（配置、历史记录 LRU 管理、主题与上下文偏好）
 
 const Storage = {
+    MAX_HISTORY_URLS: 60,
+    MAX_MESSAGES_PER_URL: 60,
+    MAX_STORED_MESSAGE_CHARS: 16000,
+
     // 默认配置
     defaults: {
         providers: [],
@@ -9,27 +13,48 @@ const Storage = {
         prompts: [
             {
                 id: 'default-summary',
-                name: 'summary',
-                icon: '',
-                content: '总结此页面的内容，不要遗漏重要信息。\n用Markdown格式输出（语言用简体中文）。\n\n- 避免生硬的引导语或过于 AI 化的词，如：本文介绍了…、作者提出了…、原文大意是…、作者坦言… 等。\n- 避免术语堆砌与长难句；避免空洞套话与过多副词。\n- 避免使用过多 Markdown 加粗、避免过多项目符号。\n\n页面标题：{{title}}\n页面链接：{{url}}\n页面内容：{{content}}'
+                name: '总结',
+                icon: '📝',
+                content: '请用简体中文总结当前网页的核心内容，不要遗漏关键事实、数据与结论，使用清晰的 Markdown 结构输出。\n\n要求：\n- 直接切入要点，避免“本文介绍了”“作者认为”等生硬套话。\n- 优先提炼关键观点、背景逻辑与可执行结论。\n\n页面标题：{{title}}\n页面链接：{{url}}\n页面内容：\n{{content}}'
             },
             {
                 id: 'default-translation',
-                name: 'translation',
-                icon: '',
-                content: '请尊重原意，保持原格式，重写此网页的内容：如果网页内容是中文，请将其重写成英文；如果网页内容是英文，请将其重写成简体中文。不要做任何解释，直接重写并输出即可。\n\n输出格式要求：使用标题来组织内容结构，分多个段落。但尽量少用列表符号(如-、*、1.2.3.)、少用加粗、少用分割线。\n\n页面标题：{{title}}\n页面链接：{{url}}\n页面内容：{{content}}'
+                name: '翻译',
+                icon: '🌐',
+                content: '请准确、自然地翻译以下内容：若原文主要为中文则译为地道英文，若原文为外文则译为流畅简体中文。保留原有标题与段落结构，无需额外解释，直接输出译文。\n\n若用户有选中内容则优先翻译选中内容，否则翻译页面正文。\n\n选中内容：{{selection}}\n页面标题：{{title}}\n页面内容：\n{{content}}'
+            },
+            {
+                id: 'default-explain',
+                name: '深度解读',
+                icon: '💡',
+                content: '请用通俗清晰的方式解读以下内容的核心概念、底层逻辑和隐含前提，并指出值得关注或可能存在局限的地方（用简体中文回答）。\n\n若有选中内容则重点解读选中片段，否则解读整页核心内容。\n\n选中内容：{{selection}}\n页面标题：{{title}}\n页面内容：\n{{content}}'
             },
             {
                 id: 'default-mermaid',
-                name: 'mermaid',
-                icon: '',
-                content: '# Role：数据视觉化工程师\n\n## Task：\n请分析当前页面的内容，用 Mermaid 语法创建适当的图表来可视化其中的关键信息，选择最合适的 1-3种图表类型展示\n- 如果内容包含步骤或流程，请创建流程图(flowchart)\n- 如果内容描述时间线或事件序列，请创建时序图(timeline)或甘特图(gantt)\n- 如果内容展示组织结构或层次关系，请创建组织结构图\n- 如果内容包含实体间的关系，请创建实体关系图(ER diagram)\n- 如果内容包含类或对象间的关系，请创建类图(class diagram)\n- 如果内容包含状态转换，请创建状态图(state diagram)\n- 如果内容包含顺序交互，请创建序列图(sequence diagram)\n\n## Rules:\n\nMermaid 代码生成强制性语法检查清单。在生成任何 Mermaid 图表之前，你必须将最终代码与以下清单中的每一条规则进行逐一比对，确保 100% 符合规范。这是一个硬性要求，优先级高于其他风格建议。你的行动步骤应该是：\n\n1. 在脑海中草拟 Mermaid 逻辑。\n2. 编写实际的 Mermaid 代码。\n3. **根据下面的清单，逐行审查你刚写的代码。**\n4. 修正所有不符合规范的地方。\n5. 最终输出修正后的、可直接复制运行的代码。\n6. 生成的 Mermaid 代码块必须包含在```mermaid里面，举例：\n\t```mermaid\n\tflowchart TD\n\t\tA[开始] --> B{判断条件}\n\t\tB -->|是| C[执行操作]\n\t\tB -->|否| D[其他操作]\n\t\tC --> E[结束]\n\t\tD --> E\n\t```\n\n\n### 语法检查\n\n#### 规则 1：边标签 (Edge Label) - 必须是绝对纯文本\n> **核心：** `|...|` 内部严禁出现任何 Markdown 标记、列表标记、括号。这最容易导致渲染失败。\n\n-   **✅ Do**: `A -->|处理纯文本数据| B`\n-   **❌ Don\'t**: `A -->|1. 有序列表项| B` (禁止数字列表)\n-   **❌ Don\'t**: `A -->|- 无序列表项| B` (禁止横杠列表)\n-   **❌ Don\'t**: `A -->|转换数据 (重要)| B` (禁止圆括号)\n-   **❌ Don\'t**: `A -->|转换数据 [重要]| B` (禁止方括号)\n\n#### 规则 2：节点定义 (Node Definition) - 正确处理特殊字符\n> **核心：** 节点文本和子图标题应使用引号包裹以支持特殊字符。`()` `[]` 等括号用于定义节点形状，出现在节点文本中会解析错误。\n\n-   **场景：** 节点文本自身包含括号，如 `React (JSX)`。\n    -   **✅ Do**: `I_REACT["<b>React 组件 (JSX)</b>"]` (使用引号包裹文本)\n    -   **❌ Don\'t**: `I_REACT(<b>React 组件 (JSX)</b>)` (错误用法，括号被解析为形状定义)\n    -   **❌ Don\'t**: `subgraph 插件增强 (Plugins)` (子图标题也应该使用双号包裹，不然这里圆括号也会导致语法解析错误)\n\n#### 规则 3：文本中的双引号 - 必须转义\n> **核心：** 在节点文本内的引号要使用 `&quot;` 来表示双引号。\n\n-   **✅ Do**: `A[一个包含 &quot;引号&quot; 的节点]`\n-   **❌ Don\'t**: `A[一个包含 "引号" 的节点]`\n\n#### 规则 4：格式化 - 必须使用 HTML 标签\n> **核心：** 换行、加粗等所有格式化都应使用 HTML 标签，不要使用 Markdown。\n\n-   **✅ Do (高可靠性)**: `A["<b>加粗</b>和<code>代码</code><br>这是新一行"]`\n-   **❌ Don\'t (普遍无效)**: `C["# 这是一个标题"]`\n-   **❌ Don\'t (普遍无效)**: ``C["`const` 表示常量"]``\n-   **⚠️ Warn (结果不一致)**: `B["虽然 **Markdown 加粗** 可能碰巧能用，但应避免"]`\n\n#### 规则 5：参与者、消息标签字段禁止使用 HTML 标签（如 `<b>`, `<code>`）\n> **新增规则（重点）**  \n> 在时序图等 Mermaid 语法中，`participant` 的显示名（`as` 后），以及消息描述区域（`:` 后面的内容），**禁止使用 `<b>`, `<code>` 等 HTML 标签**。这些标签在多数环境不会生效，反而会被原样输出或导致解析兼容性问题。  \n> -   **✅ Do**: `participant A as 客户端`\n> -   **❌ Don\'t**: `participant A as <b>客户端</b>`\n> -   **✅ Do**: `A->>B: 1. 请求建立连接`\n> -   **❌ Don\'t**: `A->>B: 1. <code>请求建立连接</code>`\n\n\n## 输出格式\n直接输出 mermaid 代码（内容总是用简体中文），不用做任何解释\n\n\n## 内容\n\n页面标题：{{title}}\n页面链接：{{url}}\n页面内容：{{content}}'
+                name: '思维图',
+                icon: '📊',
+                content: '# Role：数据视觉化工程师\n\n## Task：\n请分析当前页面的内容，用 Mermaid 语法创建 1-2 张最适合可视化核心信息的图表（如流程图 flowchart、时序图 sequenceDiagram、思维导图 mindmap、状态图 stateDiagram-v2 等）。\n\n## Rules：\n1. 生成的 Mermaid 代码块必须包含在 ```mermaid 代码块中。\n2. 边标签 `|...|` 内部只使用纯文本，不要出现括号、列表符号或 Markdown。\n3. 节点文本若包含括号或特殊字符，必须用双引号包裹，例如 `A["React 组件 (JSX)"]`。\n4. 节点内引号用 `&quot;` 转义，不要直接写未转义双引号。\n5. 节点内优先使用简洁中文，避免过长句子。\n\n## 输出格式\n直接输出中文 Mermaid 代码块，不要附加多余解释。\n\n页面标题：{{title}}\n页面链接：{{url}}\n页面内容：\n{{content}}'
             }
         ],
-        theme: 'auto'
+        theme: 'auto',
+        contextMaxChars: 24000
     },
     localKeys: new Set(['providers', 'activeProviderId']),
     migrationPromise: null,
+
+    // 规范化 URL 作为历史记录 Key（去掉页内锚点 #section，但保留 SPA 哈希路由 #/...）
+    normalizeUrlForHistory(url) {
+        if (!url || typeof url !== 'string') return '';
+        try {
+            const parsed = new URL(url);
+            if (parsed.hash && !parsed.hash.startsWith('#/')) {
+                parsed.hash = '';
+            }
+            return parsed.toString();
+        } catch {
+            return url;
+        }
+    },
 
     // 获取所有设置
     async getAll() {
@@ -38,7 +63,8 @@ const Storage = {
         const [syncData, localData] = await Promise.all([
             this.getFromArea('sync', {
                 prompts: this.defaults.prompts,
-                theme: this.defaults.theme
+                theme: this.defaults.theme,
+                contextMaxChars: this.defaults.contextMaxChars
             }),
             this.getFromArea('local', {
                 providers: this.defaults.providers,
@@ -90,19 +116,16 @@ const Storage = {
 
     // ===== 提供商管理 =====
 
-    // 获取所有提供商
     async getProviders() {
         return await this.get('providers') || [];
     },
 
-    // 获取活跃提供商
     async getActiveProvider() {
         const providers = await this.getProviders();
         const activeId = await this.get('activeProviderId');
         return providers.find(p => p.id === activeId) || providers[0] || null;
     },
 
-    // 添加提供商
     async addProvider(provider) {
         const providers = await this.getProviders();
         const newProvider = {
@@ -113,7 +136,6 @@ const Storage = {
         providers.push(newProvider);
         await this.set('providers', providers);
 
-        // 如果是第一个提供商，设为活跃
         if (providers.length === 1) {
             await this.set('activeProviderId', newProvider.id);
         }
@@ -121,44 +143,38 @@ const Storage = {
         return newProvider;
     },
 
-    // 更新提供商
     async updateProvider(id, updates) {
         const providers = await this.getProviders();
         const index = providers.findIndex(p => p.id === id);
         if (index !== -1) {
-            providers[index] = { ...providers[index], ...updates };
+            providers[index] = { ...providers[index], ...updates, updatedAt: Date.now() };
             await this.set('providers', providers);
             return providers[index];
         }
         return null;
     },
 
-    // 删除提供商
     async deleteProvider(id) {
         let providers = await this.getProviders();
         providers = providers.filter(p => p.id !== id);
         await this.set('providers', providers);
 
-        // 如果删除的是活跃提供商，切换到第一个
         const activeId = await this.get('activeProviderId');
-        if (activeId === id && providers.length > 0) {
-            await this.set('activeProviderId', providers[0].id);
+        if (activeId === id) {
+            await this.set('activeProviderId', providers[0]?.id || null);
         }
     },
 
-    // 设置活跃提供商
     async setActiveProvider(id) {
         await this.set('activeProviderId', id);
     },
 
     // ===== Prompt 管理 =====
 
-    // 获取所有 Prompt
     async getPrompts() {
         return await this.get('prompts') || [];
     },
 
-    // 添加 Prompt
     async addPrompt(prompt) {
         const prompts = await this.getPrompts();
         const newPrompt = {
@@ -171,7 +187,6 @@ const Storage = {
         return newPrompt;
     },
 
-    // 更新 Prompt
     async updatePrompt(id, updates) {
         const prompts = await this.getPrompts();
         const index = prompts.findIndex(p => p.id === id);
@@ -183,35 +198,119 @@ const Storage = {
         return null;
     },
 
-    // 删除 Prompt
     async deletePrompt(id) {
         let prompts = await this.getPrompts();
         prompts = prompts.filter(p => p.id !== id);
         await this.set('prompts', prompts);
     },
 
-    // ===== 按 URL 存储聊天历史 =====
+    async resetDefaultPrompts() {
+        await this.set('prompts', this.defaults.prompts.map(p => ({ ...p })));
+        return await this.getPrompts();
+    },
 
-    // 获取聊天历史（按URL）
+    // ===== 主题与偏好 =====
+
+    async getTheme() {
+        return (await this.get('theme')) || 'auto';
+    },
+
+    async setTheme(theme) {
+        await this.set('theme', theme);
+    },
+
+    async getContextMaxChars() {
+        const val = Number(await this.get('contextMaxChars'));
+        return Number.isFinite(val) && val >= 2000 ? val : this.defaults.contextMaxChars;
+    },
+
+    async setContextMaxChars(maxChars) {
+        const safeVal = Math.max(2000, Math.min(40000, Number(maxChars) || this.defaults.contextMaxChars));
+        await this.set('contextMaxChars', safeVal);
+    },
+
+    // ===== 按 URL 存储聊天历史（带 LRU 淘汰与容量保护） =====
+
+    compactMessagesForStorage(messages) {
+        if (!Array.isArray(messages)) return [];
+        return messages
+            .slice(-this.MAX_MESSAGES_PER_URL)
+            .map(msg => {
+                const copy = { ...msg };
+                // 快捷操作产生的超长页面正文消息仅存储截断摘要，避免撑爆 storage 配额
+                if (copy.isCollapsed && typeof copy.content === 'string' && copy.content.length > 4000) {
+                    copy.content = `${copy.content.slice(0, 4000)}\n...[已省略过长页面正文以节省存储空间]`;
+                } else if (typeof copy.content === 'string' && copy.content.length > this.MAX_STORED_MESSAGE_CHARS) {
+                    copy.content = copy.content.slice(0, this.MAX_STORED_MESSAGE_CHARS);
+                }
+                if (typeof copy.reasoning === 'string' && copy.reasoning.length > 8000) {
+                    copy.reasoning = copy.reasoning.slice(0, 8000);
+                }
+                return copy;
+            });
+    },
+
     async getChatHistoryByUrl(url) {
+        const key = this.normalizeUrlForHistory(url);
+        if (!key) return [];
+
         const result = await this.getFromArea('local', { chatsByUrl: {} });
-        return result.chatsByUrl[url] || [];
+        const chats = result.chatsByUrl || {};
+        return chats[key] || chats[url] || [];
     },
 
-    // 保存聊天历史（按URL）
     async saveChatHistoryByUrl(url, messages) {
-        const result = await this.getFromArea('local', { chatsByUrl: {} });
-        result.chatsByUrl[url] = messages;
-        await this.setToArea('local', { chatsByUrl: result.chatsByUrl });
+        const key = this.normalizeUrlForHistory(url);
+        if (!key) return;
+
+        const result = await this.getFromArea('local', { chatsByUrl: {}, chatUrlOrder: [] });
+        const chatsByUrl = result.chatsByUrl || {};
+        let chatUrlOrder = Array.isArray(result.chatUrlOrder) ? result.chatUrlOrder : Object.keys(chatsByUrl);
+
+        chatsByUrl[key] = this.compactMessagesForStorage(messages);
+
+        // 更新 LRU 顺序
+        chatUrlOrder = chatUrlOrder.filter(item => item !== key);
+        chatUrlOrder.push(key);
+
+        // 超出上限时淘汰最旧的页面对话记录
+        while (chatUrlOrder.length > this.MAX_HISTORY_URLS) {
+            const oldestKey = chatUrlOrder.shift();
+            delete chatsByUrl[oldestKey];
+        }
+
+        try {
+            await this.setToArea('local', { chatsByUrl, chatUrlOrder });
+        } catch (error) {
+            // 若仍触发配额错误，清理最旧一半历史后重试一次
+            if (/quota/i.test(error?.message || '')) {
+                const half = Math.max(1, Math.floor(chatUrlOrder.length / 2));
+                const removed = chatUrlOrder.splice(0, half);
+                removed.forEach(oldKey => delete chatsByUrl[oldKey]);
+                await this.setToArea('local', { chatsByUrl, chatUrlOrder });
+            } else {
+                throw error;
+            }
+        }
     },
 
-    // 清除聊天历史（按URL）
     async clearChatHistoryByUrl(url) {
-        const result = await this.getFromArea('local', { chatsByUrl: {} });
-        delete result.chatsByUrl[url];
-        await this.setToArea('local', { chatsByUrl: result.chatsByUrl });
+        const key = this.normalizeUrlForHistory(url);
+        const result = await this.getFromArea('local', { chatsByUrl: {}, chatUrlOrder: [] });
+        const chatsByUrl = result.chatsByUrl || {};
+        const chatUrlOrder = (result.chatUrlOrder || []).filter(item => item !== key && item !== url);
+
+        delete chatsByUrl[key];
+        if (url && url !== key) {
+            delete chatsByUrl[url];
+        }
+
+        await this.setToArea('local', { chatsByUrl, chatUrlOrder });
     },
 
+    async clearAllChatHistory() {
+        await this.setToArea('local', { chatsByUrl: {}, chatUrlOrder: [] });
+    },
 
     // ===== 工具函数 =====
 
@@ -219,7 +318,6 @@ const Storage = {
         if (!this.migrationPromise) {
             this.migrationPromise = this.runSensitiveDataMigration();
         }
-
         return this.migrationPromise;
     },
 
@@ -270,7 +368,6 @@ const Storage = {
                     reject(new Error(chrome.runtime.lastError.message));
                     return;
                 }
-
                 resolve(result);
             });
         });
@@ -284,7 +381,6 @@ const Storage = {
                     reject(new Error(chrome.runtime.lastError.message));
                     return;
                 }
-
                 resolve();
             });
         });
@@ -298,17 +394,20 @@ const Storage = {
                     reject(new Error(chrome.runtime.lastError.message));
                     return;
                 }
-
                 resolve();
             });
         });
     },
 
-    // 生成唯一 ID
     generateId() {
-        return 'id_' + Date.now().toString(36) + '_' + Math.random().toString(36).substr(2, 9);
+        return 'id_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 11);
     }
 };
 
-// 导出
-window.Storage = Storage;
+// 导出（兼容浏览器与 Node 测试环境）
+if (typeof window !== 'undefined') {
+    window.Storage = Storage;
+}
+if (typeof module !== 'undefined' && module.exports) {
+    module.exports = Storage;
+}

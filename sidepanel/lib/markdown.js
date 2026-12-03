@@ -1,8 +1,9 @@
 // WebFly Markdown Module
-// Markdown 渲染封装 + Mermaid 支持
+// Markdown 渲染封装 + 代码块复制 + Mermaid 图表支持 + 安全清理
 
 const Markdown = {
     mermaidInitialized: false,
+    currentMermaidTheme: 'default',
     mermaidIdCounter: 0,
     allowedTags: new Set([
         'p', 'br', 'strong', 'b', 'em', 'i', 'u',
@@ -27,7 +28,6 @@ const Markdown = {
 
     // 初始化 marked 和 mermaid 配置
     init() {
-        // 初始化 marked
         if (typeof marked !== 'undefined') {
             marked.setOptions({
                 breaks: true,
@@ -37,24 +37,42 @@ const Markdown = {
             });
         }
 
-        // 初始化 mermaid
-        this.initMermaid();
+        this.initMermaid(this.detectDarkMode());
     },
 
-    // 初始化 Mermaid
-    initMermaid() {
-        if (typeof mermaid !== 'undefined' && !this.mermaidInitialized) {
+    detectDarkMode() {
+        if (typeof document === 'undefined') return false;
+        const themeAttr = document.documentElement.getAttribute('data-theme');
+        if (themeAttr === 'dark') return true;
+        if (themeAttr === 'light') return false;
+        return typeof window !== 'undefined'
+            && window.matchMedia
+            && window.matchMedia('(prefers-color-scheme: dark)').matches;
+    },
+
+    // 初始化或切换 Mermaid 主题
+    initMermaid(isDark = false) {
+        if (typeof mermaid === 'undefined') return;
+        const targetTheme = isDark ? 'dark' : 'default';
+
+        if (!this.mermaidInitialized || this.currentMermaidTheme !== targetTheme) {
             mermaid.initialize({
                 startOnLoad: false,
-                theme: 'default',
+                theme: targetTheme,
                 securityLevel: 'loose',
+                suppressErrorRendering: true,
                 flowchart: {
                     htmlLabels: true
                 },
                 fontFamily: '-apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif'
             });
             this.mermaidInitialized = true;
+            this.currentMermaidTheme = targetTheme;
         }
+    },
+
+    setTheme(isDark) {
+        this.initMermaid(isDark);
     },
 
     // 渲染 Markdown 为 HTML
@@ -70,89 +88,212 @@ const Markdown = {
             }
         }
 
-        // 如果 marked 不可用，使用简单的转换
         return this.simpleRender(text);
     },
 
     // 简单的 Markdown 渲染（后备方案）
     simpleRender(text) {
         let html = this.escapeHtml(text);
-
-        // 代码块
         html = html.replace(/```(\w*)\n([\s\S]*?)```/g, '<pre><code class="language-$1">$2</code></pre>');
-
-        // 行内代码
         html = html.replace(/`([^`]+)`/g, '<code>$1</code>');
-
-        // 粗体
         html = html.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
-
-        // 斜体
         html = html.replace(/\*([^*]+)\*/g, '<em>$1</em>');
-
-        // 链接
-        html = html.replace(/\[([^\]]+)\]\(([^)]+)\)/g, '<a href="$2" target="_blank">$1</a>');
-
-        // 换行
+        html = html.replace(/\[([^\]]+)\]\(([^)]+)\)/g, '<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>');
         html = html.replace(/\n/g, '<br>');
-
         return html;
     },
 
     // HTML 转义
     escapeHtml(text) {
         const div = document.createElement('div');
-        div.textContent = text;
+        div.textContent = text ?? '';
         return div.innerHTML;
     },
 
-    // 渲染消息内容（带安全处理和 Mermaid 渲染）
+    // 渲染消息内容（带安全清理）
     renderMessage(text) {
         let html = this.render(text);
         html = this.sanitizeHtml(html);
         return html;
     },
 
-    // 渲染 Mermaid 图表（在 DOM 插入后调用）
+    // 为代码块添加语言标签和一键复制按钮
+    enhanceCodeBlocks(container) {
+        if (!container) return;
+
+        const preBlocks = container.querySelectorAll('pre');
+        for (const pre of preBlocks) {
+            if (pre.closest('.code-block-wrapper') || pre.classList.contains('mermaid-rendered')) {
+                continue;
+            }
+            const codeEl = pre.querySelector('code');
+            if (!codeEl) continue;
+            if (codeEl.classList.contains('language-mermaid')) continue;
+
+            const langClass = Array.from(codeEl.classList).find(c => c.startsWith('language-'));
+            const lang = langClass ? langClass.replace('language-', '') : 'code';
+
+            const wrapper = document.createElement('div');
+            wrapper.className = 'code-block-wrapper';
+
+            const header = document.createElement('div');
+            header.className = 'code-block-header';
+
+            const langBadge = document.createElement('span');
+            langBadge.className = 'code-lang';
+            langBadge.textContent = lang;
+
+            const copyBtn = document.createElement('button');
+            copyBtn.type = 'button';
+            copyBtn.className = 'code-copy-btn';
+            copyBtn.textContent = '复制';
+            copyBtn.addEventListener('click', async () => {
+                try {
+                    await navigator.clipboard.writeText(codeEl.textContent || '');
+                    copyBtn.textContent = '已复制';
+                    copyBtn.classList.add('copied');
+                    setTimeout(() => {
+                        copyBtn.textContent = '复制';
+                        copyBtn.classList.remove('copied');
+                    }, 1800);
+                } catch {
+                    copyBtn.textContent = '失败';
+                    setTimeout(() => {
+                        copyBtn.textContent = '复制';
+                    }, 1800);
+                }
+            });
+
+            header.append(langBadge, copyBtn);
+            pre.parentNode.insertBefore(wrapper, pre);
+            wrapper.append(header, pre);
+        }
+    },
+
+    // 渲染 Mermaid 图表（带放大、复制源码、下载 SVG 工具栏）
     async renderMermaidInElement(container) {
+        if (!container) return;
+
+        // 先增强普通代码块
+        this.enhanceCodeBlocks(container);
+
         if (typeof mermaid === 'undefined') return;
+        this.initMermaid(this.detectDarkMode());
 
-        this.initMermaid();
-
-        // 只查找明确标记为 mermaid 的代码块
         const codeBlocks = container.querySelectorAll('pre code.language-mermaid');
 
         for (const codeBlock of codeBlocks) {
             const pre = codeBlock.parentElement;
-            const code = codeBlock.textContent.trim();
+            if (!pre || pre.classList.contains('mermaid-rendered')) continue;
 
+            const code = codeBlock.textContent.trim();
             if (!code) continue;
 
-            // 已经渲染过的跳过
-            if (pre.classList.contains('mermaid-rendered')) continue;
-
+            const id = `mermaid-${Date.now()}-${this.mermaidIdCounter++}`;
             try {
-                // 生成唯一 ID
-                const id = `mermaid-${Date.now()}-${this.mermaidIdCounter++}`;
-
-                // 渲染 Mermaid
                 const { svg } = await mermaid.render(id, code);
-
-                // 创建容器替换 pre
-                const mermaidContainer = document.createElement('div');
-                mermaidContainer.className = 'mermaid-container';
                 const safeSvg = this.sanitizeSvg(svg);
                 if (!safeSvg) {
                     throw new Error('生成的 Mermaid SVG 不安全');
                 }
+
+                const wrapper = document.createElement('div');
+                wrapper.className = 'mermaid-wrapper';
+
+                const toolbar = document.createElement('div');
+                toolbar.className = 'mermaid-toolbar';
+
+                const label = document.createElement('span');
+                label.className = 'mermaid-label';
+                label.textContent = 'Mermaid 图表';
+
+                const actions = document.createElement('div');
+                actions.className = 'mermaid-actions';
+
+                const zoomBtn = document.createElement('button');
+                zoomBtn.type = 'button';
+                zoomBtn.className = 'mermaid-action-btn';
+                zoomBtn.textContent = '放大';
+                zoomBtn.addEventListener('click', () => {
+                    this.openMermaidModal(safeSvg.cloneNode(true), code);
+                });
+
+                const copyBtn = document.createElement('button');
+                copyBtn.type = 'button';
+                copyBtn.className = 'mermaid-action-btn';
+                copyBtn.textContent = '复制源码';
+                copyBtn.addEventListener('click', async () => {
+                    try {
+                        await navigator.clipboard.writeText(code);
+                        copyBtn.textContent = '已复制';
+                        setTimeout(() => { copyBtn.textContent = '复制源码'; }, 1800);
+                    } catch {
+                        copyBtn.textContent = '失败';
+                        setTimeout(() => { copyBtn.textContent = '复制源码'; }, 1800);
+                    }
+                });
+
+                const downloadBtn = document.createElement('button');
+                downloadBtn.type = 'button';
+                downloadBtn.className = 'mermaid-action-btn';
+                downloadBtn.textContent = '下载 SVG';
+                downloadBtn.addEventListener('click', () => {
+                    const serializer = new XMLSerializer();
+                    const svgStr = serializer.serializeToString(safeSvg);
+                    const blob = new Blob([svgStr], { type: 'image/svg+xml;charset=utf-8' });
+                    const url = URL.createObjectURL(blob);
+                    const link = document.createElement('a');
+                    link.href = url;
+                    link.download = `webfly-diagram-${Date.now()}.svg`;
+                    link.click();
+                    setTimeout(() => URL.revokeObjectURL(url), 1000);
+                });
+
+                actions.append(zoomBtn, copyBtn, downloadBtn);
+                toolbar.append(label, actions);
+
+                const mermaidContainer = document.createElement('div');
+                mermaidContainer.className = 'mermaid-container';
                 mermaidContainer.appendChild(safeSvg);
 
-                pre.replaceWith(mermaidContainer);
+                wrapper.append(toolbar, mermaidContainer);
+                pre.replaceWith(wrapper);
             } catch (e) {
-                console.error('Mermaid 渲染错误:', e);
+                console.warn('[WebFly] Mermaid 渲染错误:', e);
+                // 清理 Mermaid 可能挂载到 body 的残留错误容器
+                const orphan = document.getElementById(`d${id}`);
+                if (orphan) orphan.remove();
+
                 pre.classList.add('mermaid-rendered', 'mermaid-error');
+                const note = document.createElement('div');
+                note.className = 'mermaid-error-note';
+                note.textContent = '⚠️ 图表语法暂无法渲染，已保留原始 Mermaid 代码';
+                pre.parentNode?.insertBefore(note, pre);
+                this.enhanceCodeBlocks(container);
             }
         }
+    },
+
+    openMermaidModal(svgNode, rawCode) {
+        const modal = document.getElementById('mermaid-modal');
+        const body = document.getElementById('mermaid-modal-body');
+        const copyBtn = document.getElementById('mermaid-modal-copy');
+        if (!modal || !body) return;
+
+        body.innerHTML = '';
+        body.appendChild(svgNode);
+        if (copyBtn) {
+            copyBtn.onclick = async () => {
+                try {
+                    await navigator.clipboard.writeText(rawCode);
+                    copyBtn.textContent = '已复制源码';
+                    setTimeout(() => { copyBtn.textContent = '复制源码'; }, 1800);
+                } catch {
+                    // ignore
+                }
+            };
+        }
+        modal.classList.remove('hidden');
     },
 
     // 白名单 HTML 清理
@@ -160,7 +301,6 @@ const Markdown = {
         const template = document.createElement('template');
         template.innerHTML = html;
         this.sanitizeNodeTree(template.content);
-
         return template.innerHTML;
     },
 
@@ -229,7 +369,7 @@ const Markdown = {
             if (tagName === 'code' && attrName === 'class') {
                 const safeClass = attrValue
                     .split(/\s+/)
-                    .find(className => /^language-[a-z0-9_-]+$/i.test(className));
+                    .find(className => /^language-[a-z0-9_+-]+$/i.test(className));
 
                 if (safeClass) {
                     element.setAttribute('class', safeClass);
@@ -246,9 +386,7 @@ const Markdown = {
     },
 
     sanitizeUrl(url, allowDataImage = false) {
-        if (!url) {
-            return '';
-        }
+        if (!url) return '';
 
         const trimmedUrl = url.trim();
         if (trimmedUrl.startsWith('#')) {
@@ -263,7 +401,7 @@ const Markdown = {
             if (isSafeProtocol) {
                 return parsedUrl.toString();
             }
-        } catch (error) {
+        } catch {
             if (allowDataImage && /^data:image\/[a-z0-9.+-]+;base64,[a-z0-9+/=]+$/i.test(trimmedUrl)) {
                 return trimmedUrl;
             }
@@ -328,29 +466,21 @@ const Markdown = {
                     child.remove();
                     continue;
                 }
-
                 this.sanitizeSvgNode(child);
             }
         }
     },
 
     sanitizeStyleValue(styleValue) {
-        if (!styleValue) {
-            return '';
-        }
-
+        if (!styleValue) return '';
         const normalizedStyle = styleValue.replace(/\s+/g, ' ').trim();
         const hasUnsafeContent = /expression\s*\(|javascript:|@import|behavior\s*:|url\s*\(\s*['"]?\s*javascript:/i.test(normalizedStyle);
-
         return hasUnsafeContent ? '' : normalizedStyle;
     }
 };
 
-// 初始化
 document.addEventListener('DOMContentLoaded', () => {
     Markdown.init();
 });
 
-// 导出
 window.Markdown = Markdown;
-

@@ -1,14 +1,20 @@
 // WebFly Chat Component
-// 聊天功能核心逻辑
+// 聊天核心逻辑：流式响应、思考过程折叠、停止/重试、上下文关联、快捷切换模型
 
 const Chat = {
     messages: [],
     isLoading: false,
     currentProvider: null,
+    allProviders: [],
     pageContent: null,
+    currentNormalizedUrl: '',
+    includePageContext: true,
+    sessionThinkingOverride: null, // null | 'on' | 'off'
     activeRequest: null,
+    loadSequence: 0,
+    contextMaxChars: 24000,
+    pendingRenderFrame: null,
 
-    // 初始化
     async init() {
         this.messagesContainer = document.getElementById('messages');
         this.userInput = document.getElementById('user-input');
@@ -18,229 +24,648 @@ const Chat = {
         this.copyMarkdownLinkBtn = document.getElementById('copy-markdown-link-btn');
         this.copyPageBtn = document.getElementById('copy-page-btn');
         this.downloadIconBtn = document.getElementById('download-icon-btn');
-        this.pageTitle = document.getElementById('page-title');
-        this.pageUrl = document.getElementById('page-url');
 
-        // 绑定事件
+        this.pageContextCard = document.getElementById('page-context-card');
+        this.pageFavicon = document.getElementById('page-favicon');
+        this.pageTitle = document.getElementById('page-title');
+        this.pageMeta = document.getElementById('page-meta');
+        this.refreshContextBtn = document.getElementById('refresh-context-btn');
+        this.toggleContextBtn = document.getElementById('toggle-context-btn');
+        this.contextRestoreBar = document.getElementById('context-restore-bar');
+        this.restoreContextBtn = document.getElementById('restore-context-btn');
+
+        this.modelSwitcherBtn = document.getElementById('model-switcher-btn');
+        this.modelSwitcherMenu = document.getElementById('model-switcher-menu');
+        this.activeProviderIcon = document.getElementById('active-provider-icon');
+        this.activeModelName = document.getElementById('active-model-name');
+        this.thinkingToggleBtn = document.getElementById('thinking-toggle-btn');
+
         this.bindEvents();
 
-        // 绑定关闭上下文卡片事件
-        this.closeContextBtn = document.getElementById('close-context-btn');
-        this.pageContextCard = document.getElementById('page-context-card');
-        if (this.closeContextBtn) {
-            this.closeContextBtn.addEventListener('click', () => {
-                this.pageContextCard.classList.add('hidden');
-            });
-        }
-
-        // 加载当前提供商
+        this.contextMaxChars = await Storage.getContextMaxChars();
         await this.loadProvider();
+        await this.loadPageInfo({ forceReloadHistory: true });
+        await this.consumePendingContextAction();
 
-        // 加载页面信息
-        await this.loadPageInfo();
-
-        // 加载聊天历史
-        await this.loadHistory();
-
-        // 监听标签页切换
-        chrome.tabs.onActivated.addListener(() => {
-            this.loadPageInfo();
+        // 监听当前窗口标签页切换
+        chrome.tabs.onActivated.addListener((activeInfo) => {
+            chrome.windows.getCurrent((win) => {
+                if (!win || win.id === activeInfo.windowId) {
+                    this.loadPageInfo();
+                }
+            });
         });
 
-        // 监听标签页URL变化
-        chrome.tabs.onUpdated.addListener((tabId, changeInfo) => {
-            if (changeInfo.status === 'complete') {
-                this.loadPageInfo();
+        // 仅监听当前活动标签页的加载完成或 SPA URL 变化，避免后台标签打断当前对话
+        chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
+            if (!tab?.active) return;
+            if (changeInfo.status !== 'complete' && !changeInfo.url) return;
+            chrome.windows.getCurrent((win) => {
+                if (!win || win.id === tab.windowId) {
+                    this.loadPageInfo();
+                }
+            });
+        });
+
+        // 监听右键菜单动作
+        chrome.runtime.onMessage.addListener((message) => {
+            if (message?.type === 'CONTEXT_MENU_ACTION' && message.payload) {
+                this.handleContextMenuAction(message.payload);
             }
         });
     },
 
-    // 绑定事件
     bindEvents() {
-        // 发送消息
-        this.sendBtn.addEventListener('click', () => this.sendMessage());
+        // 发送 / 停止按钮
+        this.sendBtn.addEventListener('click', () => {
+            if (this.isLoading) {
+                this.stopGeneration();
+            } else {
+                this.sendMessage();
+            }
+        });
 
-        // 回车发送
+        // 回车发送（防止中文输入法候选词回车误触发）
         this.userInput.addEventListener('keydown', (e) => {
+            if (e.isComposing || e.keyCode === 229) return;
             if (e.key === 'Enter' && !e.shiftKey) {
                 e.preventDefault();
-                this.sendMessage();
+                if (!this.isLoading) {
+                    this.sendMessage();
+                }
             }
         });
 
         // 自动调整输入框高度
         this.userInput.addEventListener('input', () => {
             this.userInput.style.height = 'auto';
-            this.userInput.style.height = Math.min(this.userInput.scrollHeight, 120) + 'px';
+            this.userInput.style.height = Math.min(this.userInput.scrollHeight, 140) + 'px';
         });
 
-        // 清空对话
-        this.clearChatBtn.addEventListener('click', () => this.clearChat());
+        // 顶部快捷操作
+        this.clearChatBtn?.addEventListener('click', () => this.clearChat());
+        this.copyLinkBtn?.addEventListener('click', () => this.copyPageTitleAndUrl());
+        this.copyMarkdownLinkBtn?.addEventListener('click', () => this.copyPageMarkdownLink());
+        this.copyPageBtn?.addEventListener('click', () => this.copyPageContent());
+        this.downloadIconBtn?.addEventListener('click', () => this.downloadPageIcon());
 
-        if (this.copyLinkBtn) {
-            this.copyLinkBtn.addEventListener('click', () => this.copyPageTitleAndUrl());
-        }
+        // 页面上下文卡片操作
+        this.refreshContextBtn?.addEventListener('click', async () => {
+            await this.loadPageInfo({ forceExtract: true });
+            this.showToast('已重新提取当前页面内容');
+        });
 
-        if (this.copyMarkdownLinkBtn) {
-            this.copyMarkdownLinkBtn.addEventListener('click', () => this.copyPageMarkdownLink());
-        }
+        this.toggleContextBtn?.addEventListener('click', () => {
+            this.setIncludePageContext(false);
+        });
 
-        // 复制页面内容
-        if (this.copyPageBtn) {
-            this.copyPageBtn.addEventListener('click', () => this.copyPageContent());
-        }
+        this.restoreContextBtn?.addEventListener('click', () => {
+            this.setIncludePageContext(true);
+        });
 
-        if (this.downloadIconBtn) {
-            this.downloadIconBtn.addEventListener('click', () => this.downloadPageIcon());
-        }
-    },
+        // 深度思考开关
+        this.thinkingToggleBtn?.addEventListener('click', () => {
+            const currentOn = this.getEffectiveThinkingMode() === 'on';
+            this.sessionThinkingOverride = currentOn ? 'off' : 'on';
+            this.updateThinkingToggleUI();
+            this.showToast(this.sessionThinkingOverride === 'on' ? '已开启深度思考模式' : '已关闭深度思考模式');
+        });
 
-    // 加载提供商配置
-    async loadProvider() {
-        this.currentProvider = await Storage.getActiveProvider();
-    },
-
-    // 加载页面信息
-    async loadPageInfo() {
-        try {
-            const response = await chrome.runtime.sendMessage({ type: 'GET_PAGE_CONTENT' });
-            if (response && response.success) {
-                const newUrl = response.data.url;
-
-                // 检查URL是否变化
-                if (this.pageContent && this.pageContent.url !== newUrl) {
-                    this.abortActiveRequest('页面已切换，已取消当前请求');
-                    console.log('[WebFly] URL变化，清空聊天历史');
-                    this.messages = [];
-                    this.messagesContainer.innerHTML = '';
-                    this.renderWelcomeMessage();
-                }
-
-                this.pageContent = response.data;
-                this.pageTitle.textContent = response.data.title || '未知页面';
-                this.pageUrl.textContent = response.data.url || '';
-
-                // URL变化后重新加载历史
-                if (newUrl) {
-                    await this.loadHistory();
-                }
-            } else {
-                const errorMessage = response?.error || '无法获取页面内容';
-                this.pageContent = null;
-                this.pageTitle.textContent = '无法获取页面信息';
-                this.pageUrl.textContent = errorMessage;
+        // 模型快捷切换弹窗
+        this.modelSwitcherBtn?.addEventListener('click', (e) => {
+            e.stopPropagation();
+            if (!this.allProviders.length) {
+                window.App?.openSettings?.('providers');
+                return;
             }
-        } catch (error) {
-            console.log('无法获取页面内容:', error.message);
-            this.pageContent = null;
-            this.pageTitle.textContent = '无法获取页面信息';
-            this.pageUrl.textContent = error.message || '';
-        }
+            const isHidden = this.modelSwitcherMenu.classList.contains('hidden');
+            if (isHidden) {
+                this.renderModelSwitcherMenu();
+                this.modelSwitcherMenu.classList.remove('hidden');
+            } else {
+                this.modelSwitcherMenu.classList.add('hidden');
+            }
+        });
+
+        document.addEventListener('click', (e) => {
+            if (this.modelSwitcherMenu && !this.modelSwitcherMenu.classList.contains('hidden')) {
+                if (!e.target.closest('.model-switcher-wrapper')) {
+                    this.modelSwitcherMenu.classList.add('hidden');
+                }
+            }
+        });
     },
 
-    // 加载聊天历史（按URL存储）
-    async loadHistory() {
-        if (this.pageContent && this.pageContent.url) {
-            this.messages = await Storage.getChatHistoryByUrl(this.pageContent.url);
+    // ===== 提供商与模型快捷切换 =====
+
+    async loadProvider() {
+        this.allProviders = await Storage.getProviders();
+        this.currentProvider = await Storage.getActiveProvider();
+        this.sessionThinkingOverride = null;
+        this.updateModelSwitcherUI();
+        this.updateThinkingToggleUI();
+    },
+
+    async refreshProvider() {
+        this.contextMaxChars = await Storage.getContextMaxChars();
+        await this.loadProvider();
+        if (this.messages.length === 0) {
             this.renderMessages();
         }
     },
 
-    // 保存聊天历史
-    async saveHistory() {
-        if (this.pageContent && this.pageContent.url) {
-            await Storage.saveChatHistoryByUrl(this.pageContent.url, this.messages);
+    getEffectiveThinkingMode() {
+        if (!this.currentProvider) return 'off';
+        if (this.sessionThinkingOverride) return this.sessionThinkingOverride;
+        return this.currentProvider.thinkingMode === 'on' ? 'on' : 'off';
+    },
+
+    updateModelSwitcherUI() {
+        if (!this.activeProviderIcon || !this.activeModelName) return;
+        if (!this.currentProvider) {
+            this.activeProviderIcon.textContent = '⚙️';
+            this.activeModelName.textContent = '配置 AI 模型';
+            this.modelSwitcherBtn?.classList.add('unconfigured');
+            return;
+        }
+
+        const preset = API.presets[this.currentProvider.type];
+        this.activeProviderIcon.textContent = preset?.icon || '🤖';
+        this.activeModelName.textContent = this.currentProvider.model || this.currentProvider.name || '未命名模型';
+        this.modelSwitcherBtn?.classList.remove('unconfigured');
+    },
+
+    updateThinkingToggleUI() {
+        if (!this.thinkingToggleBtn) return;
+        const supported = this.currentProvider && API.supportsThinkingToggle(this.currentProvider);
+        if (!supported) {
+            this.thinkingToggleBtn.classList.add('hidden');
+            return;
+        }
+
+        this.thinkingToggleBtn.classList.remove('hidden');
+        const isOn = this.getEffectiveThinkingMode() === 'on';
+        this.thinkingToggleBtn.classList.toggle('active', isOn);
+        this.thinkingToggleBtn.title = isOn ? '深度思考已开启，点击关闭' : '深度思考已关闭，点击开启';
+    },
+
+    renderModelSwitcherMenu() {
+        if (!this.modelSwitcherMenu) return;
+        this.modelSwitcherMenu.innerHTML = '';
+
+        const header = document.createElement('div');
+        header.className = 'switcher-section-title';
+        header.textContent = '已配置的模型服务';
+        this.modelSwitcherMenu.appendChild(header);
+
+        this.allProviders.forEach(provider => {
+            const isActive = this.currentProvider?.id === provider.id;
+            const item = document.createElement('button');
+            item.type = 'button';
+            item.className = `switcher-item ${isActive ? 'active' : ''}`;
+
+            const preset = API.presets[provider.type];
+            const icon = document.createElement('span');
+            icon.className = 'switcher-item-icon';
+            icon.textContent = preset?.icon || '🤖';
+
+            const info = document.createElement('div');
+            info.className = 'switcher-item-info';
+
+            const nameEl = document.createElement('div');
+            nameEl.className = 'switcher-item-name';
+            nameEl.textContent = provider.name || preset?.name || '自定义';
+
+            const modelEl = document.createElement('div');
+            modelEl.className = 'switcher-item-model';
+            modelEl.textContent = provider.model || '';
+
+            info.append(nameEl, modelEl);
+            item.append(icon, info);
+
+            if (isActive) {
+                const check = document.createElement('span');
+                check.className = 'switcher-check';
+                check.textContent = '✓';
+                item.appendChild(check);
+            }
+
+            item.addEventListener('click', async () => {
+                await Storage.setActiveProvider(provider.id);
+                await this.loadProvider();
+                this.modelSwitcherMenu.classList.add('hidden');
+                this.showToast(`已切换至 ${provider.name} · ${provider.model}`);
+            });
+
+            this.modelSwitcherMenu.appendChild(item);
+        });
+
+        // 当前提供商的快速换模型区（如 DeepSeek 在 chat/reasoner 间切换，Qwen 在 3.8-plus/flash/max 间切换）
+        if (this.currentProvider) {
+            const presetModels = API.presets[this.currentProvider.type]?.models || [];
+            const customModels = Array.isArray(this.currentProvider.models) ? this.currentProvider.models : [];
+            const quickModels = Array.from(new Set([
+                this.currentProvider.model,
+                ...customModels,
+                ...presetModels
+            ].filter(Boolean))).slice(0, 6);
+
+            if (quickModels.length > 1) {
+                const divider = document.createElement('div');
+                divider.className = 'switcher-divider';
+                this.modelSwitcherMenu.appendChild(divider);
+
+                const subTitle = document.createElement('div');
+                subTitle.className = 'switcher-section-title';
+                subTitle.textContent = `快速切换 ${this.currentProvider.name} 模型`;
+                this.modelSwitcherMenu.appendChild(subTitle);
+
+                const chipsWrap = document.createElement('div');
+                chipsWrap.className = 'switcher-model-chips';
+
+                quickModels.forEach(modelId => {
+                    const chip = document.createElement('button');
+                    chip.type = 'button';
+                    chip.className = `switcher-model-chip ${modelId === this.currentProvider.model ? 'active' : ''}`;
+                    chip.textContent = modelId;
+                    chip.addEventListener('click', async () => {
+                        await Storage.updateProvider(this.currentProvider.id, { model: modelId });
+                        await this.loadProvider();
+                        this.modelSwitcherMenu.classList.add('hidden');
+                        this.showToast(`已切换模型：${modelId}`);
+                    });
+                    chipsWrap.appendChild(chip);
+                });
+
+                this.modelSwitcherMenu.appendChild(chipsWrap);
+            }
+        }
+
+        const footerDivider = document.createElement('div');
+        footerDivider.className = 'switcher-divider';
+        this.modelSwitcherMenu.appendChild(footerDivider);
+
+        const manageBtn = document.createElement('button');
+        manageBtn.type = 'button';
+        manageBtn.className = 'switcher-manage-btn';
+        manageBtn.textContent = '⚙️ 管理模型与 API Key';
+        manageBtn.addEventListener('click', () => {
+            this.modelSwitcherMenu.classList.add('hidden');
+            window.App?.openSettings?.('providers');
+        });
+        this.modelSwitcherMenu.appendChild(manageBtn);
+    },
+
+    // ===== 页面上下文加载与管理 =====
+
+    setIncludePageContext(enabled) {
+        this.includePageContext = Boolean(enabled);
+        this.pageContextCard?.classList.toggle('hidden', !this.includePageContext);
+        this.contextRestoreBar?.classList.toggle('hidden', this.includePageContext);
+    },
+
+    async loadPageInfo(options = {}) {
+        const seq = ++this.loadSequence;
+        try {
+            const response = await chrome.runtime.sendMessage({ type: 'GET_PAGE_CONTENT' });
+            if (seq !== this.loadSequence) return;
+
+            if (response && response.success && response.data) {
+                const data = response.data;
+                const newNormalizedUrl = Storage.normalizeUrlForHistory(data.url || '');
+                const urlChanged = Boolean(
+                    this.currentNormalizedUrl && newNormalizedUrl && this.currentNormalizedUrl !== newNormalizedUrl
+                );
+
+                if (urlChanged) {
+                    this.abortActiveRequest('页面已切换，已取消当前请求');
+                }
+
+                this.pageContent = data;
+                this.renderPageContextCard(data);
+
+                if (urlChanged || options.forceReloadHistory || !this.currentNormalizedUrl) {
+                    this.currentNormalizedUrl = newNormalizedUrl;
+                    await this.loadHistory();
+                }
+            } else {
+                const errorMessage = response?.error || '无法获取当前标签页信息';
+                this.pageContent = null;
+                this.pageTitle.textContent = '无法获取页面信息';
+                this.pageMeta.textContent = errorMessage;
+            }
+        } catch (error) {
+            if (seq !== this.loadSequence) return;
+            this.pageContent = null;
+            this.pageTitle.textContent = '无法获取页面信息';
+            this.pageMeta.textContent = error?.message || '';
         }
     },
 
-    // 发送消息
-    async sendMessage(content = null, isSystemGenerated = false) {
-        const text = content || this.userInput.value.trim();
+    renderPageContextCard(data) {
+        if (!this.pageTitle || !this.pageMeta) return;
+
+        this.pageTitle.textContent = data.title || '未知页面';
+
+        // 渲染站点 Favicon
+        if (this.pageFavicon) {
+            this.pageFavicon.innerHTML = '';
+            if (data.favIconUrl && /^https?:|^data:image\//i.test(data.favIconUrl)) {
+                const img = document.createElement('img');
+                img.src = data.favIconUrl;
+                img.alt = '';
+                img.className = 'favicon-img';
+                img.onerror = () => {
+                    this.pageFavicon.innerHTML = this.getDefaultPageSvg();
+                };
+                this.pageFavicon.appendChild(img);
+            } else {
+                this.pageFavicon.innerHTML = this.getDefaultPageSvg();
+            }
+        }
+
+        if (data.restricted) {
+            this.pageMeta.textContent = data.restrictionReason || '受限页面，可直接自由对话';
+            this.pageContextCard?.classList.add('restricted');
+        } else {
+            this.pageContextCard?.classList.remove('restricted');
+            const host = this.getPageHostName();
+            const len = data.originalLength || data.content?.length || 0;
+            const lenLabel = len >= 1000 ? `${(len / 1000).toFixed(1)}k 字` : `${len} 字`;
+            const extra = data.truncated ? '（已智能截取）' : '';
+            this.pageMeta.textContent = `${host} · 已提取约 ${lenLabel}${extra}`;
+        }
+    },
+
+    getDefaultPageSvg() {
+        return `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <path d="M13 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9z"></path>
+            <polyline points="13 2 13 9 20 9"></polyline>
+        </svg>`;
+    },
+
+    // ===== 右键菜单动作处理 =====
+
+    async consumePendingContextAction() {
+        try {
+            const res = await Storage.getFromArea('local', { pendingContextAction: null });
+            const payload = res?.pendingContextAction;
+            if (!payload) return;
+
+            await Storage.removeFromArea('local', ['pendingContextAction']);
+            // 仅处理 15 秒内的新鲜动作
+            if (Date.now() - (payload.timestamp || 0) < 15000) {
+                await this.handleContextMenuAction(payload);
+            }
+        } catch {
+            // ignore
+        }
+    },
+
+    async handleContextMenuAction(payload) {
+        if (!payload || this.isLoading) return;
+        try {
+            await Storage.removeFromArea('local', ['pendingContextAction']);
+        } catch {
+            // ignore
+        }
+
+        await this.loadPageInfo({ forceExtract: true });
+        if (payload.selectionText && this.pageContent) {
+            this.pageContent.selectedText = payload.selectionText;
+        }
+
+        const prompts = await Storage.getPrompts();
+        let targetPrompt = prompts.find(p => p.id === payload.promptId);
+
+        if (!targetPrompt) {
+            targetPrompt = Storage.defaults.prompts.find(p => p.id === payload.promptId);
+        }
+
+        if (payload.kind === 'selection' && payload.selectionText) {
+            const actionName = payload.promptId === 'default-translation' ? '翻译选中内容' : '解读选中内容';
+            const instruction = payload.promptId === 'default-translation'
+                ? `请自然准确地翻译以下选中内容（中译英或外译中），直接输出译文：\n\n${payload.selectionText}`
+                : `请结合当前网页背景，用通俗清晰的简体中文解读以下选中内容：\n\n${payload.selectionText}`;
+
+            await this.sendMessage(instruction, {
+                isCollapsed: payload.selectionText.length > 160,
+                actionLabel: actionName,
+                skipAutoPageContext: false
+            });
+            return;
+        }
+
+        if (targetPrompt) {
+            await this.sendWithPrompt(targetPrompt, this.pageContent);
+        }
+    },
+
+    // ===== 历史记录 =====
+
+    async loadHistory() {
+        if (this.currentNormalizedUrl) {
+            this.messages = await Storage.getChatHistoryByUrl(this.currentNormalizedUrl);
+        } else {
+            this.messages = [];
+        }
+        this.renderMessages();
+    },
+
+    async saveHistory() {
+        if (this.currentNormalizedUrl) {
+            try {
+                await Storage.saveChatHistoryByUrl(this.currentNormalizedUrl, this.messages);
+            } catch (err) {
+                console.warn('[WebFly] 保存对话历史失败:', err);
+            }
+        }
+    },
+
+    // ===== 发送消息与流式处理 =====
+
+    buildSystemContextMessage() {
+        if (!this.includePageContext || !this.pageContent || this.pageContent.restricted || !this.pageContent.content) {
+            return null;
+        }
+
+        const pageText = this.pageContent.content.slice(0, this.contextMaxChars);
+        const parts = [
+            '你是 WebFly，一个集成在 Chrome 侧边栏中的高效 AI 网页阅读与问答助手。',
+            '请基于下面提供的当前网页上下文准确回答用户问题；若用户询问与网页无关的问题，也可直接友好作答。默认使用简体中文，格式清晰简洁。',
+            `网页标题：${this.pageContent.title || '未知'}`,
+            `网页链接：${this.pageContent.url || ''}`
+        ];
+
+        if (this.pageContent.description) {
+            parts.push(`网页摘要：${this.pageContent.description}`);
+        }
+        parts.push(`网页正文：\n${pageText}`);
+
+        return {
+            role: 'system',
+            content: parts.join('\n')
+        };
+    },
+
+    async sendMessage(content = null, meta = {}) {
+        const text = (content ?? this.userInput.value).trim();
         if (!text || this.isLoading) return;
 
         // 清空输入框
-        if (!content) {
+        if (content === null) {
             this.userInput.value = '';
             this.userInput.style.height = 'auto';
         }
 
-        // 添加用户消息
-        this.addMessage('user', text, false, isSystemGenerated);
-
         // 检查提供商配置
         if (!this.currentProvider) {
-            this.addMessage('assistant', '⚠️ 请先在设置中配置模型提供商和 API Key。');
+            this.showToast('请先配置模型提供商和 API Key', 'error');
+            window.App?.openSettings?.('providers');
             return;
         }
 
-        console.log('[WebFly] 发送消息, 字符数:', text.length);
-        console.log('[WebFly] 当前提供商:', this.currentProvider);
+        const isCollapsed = Boolean(meta.isCollapsed);
+        const actionLabel = meta.actionLabel || '';
 
-        // 开始加载
+        // 添加用户消息
+        this.addMessage('user', text, {
+            isCollapsed,
+            actionLabel,
+            embeddedPageContent: Boolean(meta.embeddedPageContent)
+        });
+
+        await this.runAssistantCompletion({
+            skipAutoPageContext: Boolean(meta.skipAutoPageContext)
+        });
+    },
+
+    async runAssistantCompletion(options = {}) {
+        if (this.isLoading) return;
+
         this.setLoading(true);
 
-        // 创建助手消息占位
-        const assistantMessage = this.addMessage('assistant', '', true);
+        const modelName = this.currentProvider?.model || '';
+        const assistantMessageId = this.addMessage('assistant', '', {
+            isStreaming: true,
+            model: modelName
+        });
 
-        // 构建消息历史
-        const apiMessages = this.messages
-            .filter(m => m.role !== 'system')
-            .map(m => ({ role: m.role, content: m.content }));
+        // 构建发送给 API 的消息列表
+        const apiMessages = [];
+        const hasEmbeddedContent = this.messages.some(m => m.embeddedPageContent);
+        if (!options.skipAutoPageContext && !hasEmbeddedContent) {
+            const sysMsg = this.buildSystemContextMessage();
+            if (sysMsg) {
+                apiMessages.push(sysMsg);
+            }
+        }
 
-        console.log('[WebFly] API消息数:', apiMessages.length);
+        this.messages
+            .filter(m => m.role === 'user' || m.role === 'assistant')
+            .filter(m => !m.isError)
+            .forEach(m => {
+                apiMessages.push({ role: m.role, content: m.content });
+            });
 
-        // 设置超时
-        let timeoutId = null;
-
-        // 调用 API
-        let fullResponse = '';
         const requestId = `${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+        const startedAt = Date.now();
         const requestState = {
             id: requestId,
             controller: new AbortController(),
-            abortReason: ''
+            abortReason: '',
+            userStopped: false,
+            assistantMessageId,
+            fullContent: '',
+            fullReasoning: '',
+            thinkingStartedAt: null,
+            thinkingDurationMs: 0
         };
         this.activeRequest = requestState;
 
+        // 空闲超时机制：首字最长等待 90s，流式输出中连续 45s 无新块才超时（不再误杀长回答）
+        let idleTimer = null;
+        const resetIdleTimeout = (ms, reason) => {
+            if (idleTimer) clearTimeout(idleTimer);
+            idleTimer = setTimeout(() => {
+                requestState.abortReason = reason;
+                requestState.controller.abort();
+            }, ms);
+        };
+        resetIdleTimeout(90000, '等待模型首字响应超时（90秒），请检查网络或 API 配置');
+
         let isSettled = false;
         const finishRequest = (handler) => {
-            if (isSettled) {
-                return;
-            }
-
+            if (isSettled) return;
             isSettled = true;
-            if (timeoutId) {
-                clearTimeout(timeoutId);
+            if (idleTimer) clearTimeout(idleTimer);
+            if (this.pendingRenderFrame) {
+                cancelAnimationFrame(this.pendingRenderFrame);
+                this.pendingRenderFrame = null;
             }
-
             if (this.activeRequest?.id === requestId) {
                 this.activeRequest = null;
             }
-
             handler();
         };
 
-        timeoutId = setTimeout(() => {
-            requestState.abortReason = '请求超时（60秒），请检查网络连接或 API 配置';
-            requestState.controller.abort();
-        }, 60000);
+        const scheduleRender = () => {
+            if (this.pendingRenderFrame) return;
+            this.pendingRenderFrame = requestAnimationFrame(() => {
+                this.pendingRenderFrame = null;
+                this.updateStreamingMessage(assistantMessageId, {
+                    content: requestState.fullContent,
+                    reasoning: requestState.fullReasoning,
+                    isThinking: Boolean(requestState.fullReasoning && !requestState.fullContent),
+                    thinkingDurationMs: requestState.thinkingDurationMs
+                });
+            });
+        };
+
+        const thinkingMode = API.supportsThinkingToggle(this.currentProvider)
+            ? this.getEffectiveThinkingMode()
+            : this.currentProvider.thinkingMode;
 
         await API.streamChat(
             this.currentProvider,
             apiMessages,
             // onChunk
             (chunk) => {
-                if (isSettled || this.activeRequest?.id !== requestId) {
-                    return;
+                if (isSettled || this.activeRequest?.id !== requestId) return;
+
+                resetIdleTimeout(45000, '流式响应中断（45秒无新数据），请重试');
+
+                if (chunk.reasoning) {
+                    if (!requestState.thinkingStartedAt) {
+                        requestState.thinkingStartedAt = Date.now();
+                    }
+                    requestState.fullReasoning += chunk.reasoning;
+                    requestState.thinkingDurationMs = Date.now() - requestState.thinkingStartedAt;
                 }
 
-                fullResponse += chunk;
-                this.updateMessage(assistantMessage, fullResponse);
+                if (chunk.content) {
+                    if (requestState.thinkingStartedAt && !requestState.fullContent) {
+                        requestState.thinkingDurationMs = Date.now() - requestState.thinkingStartedAt;
+                    }
+                    requestState.fullContent += chunk.content;
+                }
+
+                scheduleRender();
             },
             // onComplete
-            (content) => {
+            (result) => {
                 finishRequest(() => {
-                    this.finalizeMessage(assistantMessage, content);
+                    const finalContent = result.content || requestState.fullContent;
+                    const finalReasoning = result.reasoning || requestState.fullReasoning;
+                    const elapsedMs = Date.now() - startedAt;
+
+                    this.finalizeMessage(assistantMessageId, {
+                        content: finalContent,
+                        reasoning: finalReasoning,
+                        thinkingDurationMs: requestState.thinkingDurationMs,
+                        model: modelName,
+                        elapsedMs
+                    });
                     this.setLoading(false);
                     this.saveHistory();
                 });
@@ -248,156 +673,416 @@ const Chat = {
             // onError
             (error) => {
                 finishRequest(() => {
-                    console.error('[WebFly] Chat 错误:', error);
-
                     const aborted = requestState.controller.signal.aborted || error?.name === 'AbortError';
-                    if (aborted) {
-                        if (requestState.abortReason) {
-                            this.updateMessage(assistantMessage, `❌ ${requestState.abortReason}`);
-                        }
-                    } else {
-                        this.updateMessage(assistantMessage, `❌ 错误: ${error.message}`);
+
+                    // 如果是用户主动点击“停止”且已经生成了一部分内容，保留已生成内容！
+                    if (aborted && requestState.userStopped && (requestState.fullContent || requestState.fullReasoning)) {
+                        const stoppedContent = requestState.fullContent
+                            ? `${requestState.fullContent}\n\n*(已停止生成)*`
+                            : '*(已在思考阶段停止生成)*';
+                        this.finalizeMessage(assistantMessageId, {
+                            content: stoppedContent,
+                            reasoning: requestState.fullReasoning,
+                            thinkingDurationMs: requestState.thinkingDurationMs,
+                            model: modelName,
+                            elapsedMs: Date.now() - startedAt
+                        });
+                        this.setLoading(false);
+                        this.saveHistory();
+                        return;
                     }
 
+                    const errorText = aborted
+                        ? (requestState.abortReason || '已取消请求')
+                        : (error?.message || '未知错误');
+
+                    this.renderErrorMessage(assistantMessageId, errorText);
                     this.setLoading(false);
                 });
             },
             {
-                signal: requestState.controller.signal
+                signal: requestState.controller.signal,
+                thinkingMode
             }
         );
     },
 
-    // 发送带 Prompt 的消息
-    async sendWithPrompt(prompt, pageContent = null) {
-        if (!pageContent) {
-            pageContent = this.pageContent;
-        }
-
-        if (!pageContent) {
-            await this.loadPageInfo();
-            pageContent = this.pageContent;
-        }
-
-        // 不限制内容长度，完整发送
-        let pageText = pageContent?.content || '(无法获取页面内容)';
-
-        console.log('[WebFly] 页面内容长度:', pageText.length);
-
-        // 替换变量
-        let content = prompt.content
-            .replace(/\{\{content\}\}/g, pageText)
-            .replace(/\{\{selection\}\}/g, pageContent?.selectedText || '')
-            .replace(/\{\{title\}\}/g, pageContent?.title || '')
-            .replace(/\{\{url\}\}/g, pageContent?.url || '');
-
-        console.log('[WebFly] 最终消息长度:', content.length);
-
-        // 标记这是系统生成的长消息，需要折叠显示
-        await this.sendMessage(content, true);
+    stopGeneration() {
+        if (!this.activeRequest) return;
+        this.activeRequest.userStopped = true;
+        this.activeRequest.abortReason = '已停止生成';
+        this.activeRequest.controller.abort();
     },
 
-    // 添加消息
-    addMessage(role, content, isStreaming = false, isCollapsed = false) {
-        // 使用时间戳 + 随机数 + 角色后缀，确保 ID 唯一
-        const uniqueId = `${Date.now()}_${Math.random().toString(36).substr(2, 5)}_${role}`;
+    abortActiveRequest(reason = '') {
+        if (!this.activeRequest) return;
+        this.activeRequest.abortReason = reason;
+        this.activeRequest.controller.abort();
+    },
+
+    // 从指定助手消息重新生成（若未指定则重新生成最后一条）
+    async regenerateFromMessage(targetMessageId = null) {
+        if (this.isLoading) return;
+        if (this.messages.length === 0) return;
+
+        if (targetMessageId) {
+            const idx = this.messages.findIndex(m => m.id === targetMessageId);
+            if (idx !== -1) {
+                const removed = this.messages.splice(idx);
+                removed.forEach(m => document.getElementById(`msg-${m.id}`)?.remove());
+            }
+        } else {
+            const lastMsg = this.messages[this.messages.length - 1];
+            if (lastMsg && lastMsg.role === 'assistant') {
+                this.messages.pop();
+                document.getElementById(`msg-${lastMsg.id}`)?.remove();
+            } else {
+                const lastErrorEl = this.messagesContainer.querySelector('.message.assistant.is-error:last-of-type');
+                lastErrorEl?.remove();
+            }
+        }
+
+        if (this.messages.length === 0) return;
+        await this.runAssistantCompletion();
+    },
+
+    // 获取当前页面最新选中文本
+    async fetchFreshSelectedText() {
+        try {
+            const res = await chrome.runtime.sendMessage({ type: 'GET_SELECTED_TEXT' });
+            return res?.success ? (res.data || '') : '';
+        } catch {
+            return '';
+        }
+    },
+
+    // 执行快捷 Prompt
+    async sendWithPrompt(prompt, pageContent = null) {
+        if (this.isLoading) return;
+
+        if (!this.currentProvider) {
+            this.showToast('请先配置模型提供商和 API Key', 'error');
+            window.App?.openSettings?.('providers');
+            return;
+        }
+
+        if (!pageContent) {
+            pageContent = this.pageContent;
+        }
+        if (!pageContent) {
+            await this.loadPageInfo({ forceExtract: true });
+            pageContent = this.pageContent;
+        }
+
+        const freshSelection = await this.fetchFreshSelectedText();
+        const selectedText = freshSelection || pageContent?.selectedText || '';
+        const rawPageText = pageContent?.content || '';
+        const pageText = rawPageText
+            ? rawPageText.slice(0, this.contextMaxChars)
+            : '(当前页面未能提取到正文内容)';
+
+        const hasContentVar = /\{\{content\}\}/.test(prompt.content);
+        const hasSelectionVar = /\{\{selection\}\}/.test(prompt.content);
+
+        if (hasContentVar && !rawPageText && !(hasSelectionVar && selectedText)) {
+            this.showToast(pageContent?.restrictionReason || '当前页面无可提取正文，请切换普通网页或在输入框直接提问', 'error');
+            return;
+        }
+
+        // 使用回调 replacer 避免页面正文中包含 $& / $$ / $' 导致模板替换损坏
+        const content = prompt.content
+            .replace(/\{\{content\}\}/g, () => pageText)
+            .replace(/\{\{selection\}\}/g, () => selectedText || '(未选中特定文本)')
+            .replace(/\{\{title\}\}/g, () => pageContent?.title || '')
+            .replace(/\{\{url\}\}/g, () => pageContent?.url || '');
+
+        const actionLabel = prompt.icon ? `${prompt.icon} ${prompt.name}` : prompt.name;
+
+        await this.sendMessage(content, {
+            isCollapsed: true,
+            actionLabel,
+            embeddedPageContent: hasContentVar,
+            skipAutoPageContext: hasContentVar
+        });
+    },
+
+    // ===== 消息渲染 =====
+
+    addMessage(role, content, options = {}) {
+        const uniqueId = `${Date.now()}_${Math.random().toString(36).slice(2, 7)}_${role}`;
         const message = {
             id: uniqueId,
             role,
             content,
+            reasoning: options.reasoning || '',
+            thinkingDurationMs: options.thinkingDurationMs || 0,
+            model: options.model || '',
             timestamp: Date.now(),
-            isCollapsed: isCollapsed,
-            // 保存页面信息，用于刷新后渲染卡片
+            isCollapsed: Boolean(options.isCollapsed),
+            actionLabel: options.actionLabel || '',
+            embeddedPageContent: Boolean(options.embeddedPageContent),
             pageTitle: this.pageContent?.title || '',
             pageUrl: this.pageContent?.url || ''
         };
 
-        // 只有完整的用户消息才加入历史
         if (role === 'user') {
             this.messages.push(message);
         }
 
-        // 移除欢迎消息
         const welcomeMessage = this.messagesContainer.querySelector('.welcome-message');
         if (welcomeMessage) {
             welcomeMessage.remove();
         }
 
-        // 创建消息元素
+        const messageEl = this.createMessageElement(message, Boolean(options.isStreaming));
+        this.messagesContainer.appendChild(messageEl);
+        this.scrollToBottom(true);
+
+        return message.id;
+    },
+
+    createMessageElement(msg, isStreaming = false) {
         const messageEl = document.createElement('div');
-        messageEl.className = `message ${role}`;
-        messageEl.id = `msg-${message.id}`;
+        messageEl.className = `message ${msg.role}`;
+        messageEl.id = `msg-${msg.id}`;
 
         const contentEl = document.createElement('div');
         contentEl.className = 'message-content';
 
         if (isStreaming) {
             contentEl.innerHTML = '<div class="typing-indicator"><span></span><span></span><span></span></div>';
+        } else if (msg.role === 'user' && msg.isCollapsed && msg.content.length > 100) {
+            this.renderCollapsedUserCard(contentEl, msg);
+        } else if (msg.role === 'assistant') {
+            this.fillAssistantContent(contentEl, msg, false);
         } else {
-            if (role === 'user' && isCollapsed && content.length > 100) {
-                this.renderCollapsedUserCard(contentEl, this.pageContent?.title, this.pageContent?.url);
-            } else {
-                contentEl.innerHTML = role === 'assistant' ? Markdown.renderMessage(content) : this.escapeHtml(content);
-            }
-        }
-
-        // 为assistant消息添加复制按钮
-        if (role === 'assistant' && !isStreaming) {
-            messageEl.appendChild(this.createMessageCopyButton(content));
+            contentEl.innerHTML = this.escapeHtml(msg.content).replace(/\n/g, '<br>');
         }
 
         messageEl.appendChild(contentEl);
-        this.messagesContainer.appendChild(messageEl);
 
-        // 滚动到底部
-        this.scrollToBottom();
+        if (msg.role === 'assistant' && !isStreaming) {
+            messageEl.appendChild(this.createAssistantFooter(msg));
+        }
 
-        return message.id;
+        return messageEl;
     },
 
-    // 更新消息内容（流式）
-    updateMessage(messageId, content) {
+    fillAssistantContent(contentEl, data, isThinking = false) {
+        contentEl.innerHTML = '';
+
+        if (data.reasoning) {
+            const details = document.createElement('details');
+            details.className = 'thinking-block';
+            if (isThinking) {
+                details.open = true;
+            }
+
+            const summary = document.createElement('summary');
+            summary.className = 'thinking-summary';
+            const sec = data.thinkingDurationMs ? ` (${(data.thinkingDurationMs / 1000).toFixed(1)}s)` : '';
+            summary.textContent = isThinking ? `深度思考中…${sec}` : `已深度思考${sec}`;
+
+            const body = document.createElement('div');
+            body.className = 'thinking-body';
+            body.textContent = data.reasoning;
+
+            details.append(summary, body);
+            contentEl.appendChild(details);
+        }
+
+        const answerEl = document.createElement('div');
+        answerEl.className = 'answer-body';
+        if (data.content) {
+            answerEl.innerHTML = Markdown.renderMessage(data.content);
+        } else if (isThinking) {
+            answerEl.innerHTML = '<div class="typing-indicator subtle"><span></span><span></span><span></span></div>';
+        }
+
+        contentEl.appendChild(answerEl);
+    },
+
+    updateStreamingMessage(messageId, data) {
         const messageEl = document.getElementById(`msg-${messageId}`);
-        if (messageEl) {
-            const contentEl = messageEl.querySelector('.message-content');
-            contentEl.innerHTML = Markdown.renderMessage(content);
-            // 流式输出时不渲染 Mermaid，等消息完成后再渲染
+        if (!messageEl) return;
+
+        const contentEl = messageEl.querySelector('.message-content');
+        if (!contentEl) return;
+
+        const shouldScroll = this.isNearBottom();
+        this.fillAssistantContent(contentEl, data, data.isThinking);
+        if (shouldScroll) {
             this.scrollToBottom();
         }
     },
 
-    // 完成消息（保存到历史）
-    finalizeMessage(messageId, content) {
-        // 确保移除加载指示器
-        const messageEl = document.getElementById(`msg-${messageId}`);
-        if (messageEl) {
-            const typingIndicator = messageEl.querySelector('.typing-indicator');
-            if (typingIndicator) {
-                typingIndicator.remove();
-            }
-            // 消息完成后渲染 Mermaid 图表
-            const contentEl = messageEl.querySelector('.message-content');
-            if (contentEl) {
-                contentEl.innerHTML = Markdown.renderMessage(content);
-                Markdown.renderMermaidInElement(contentEl);
-            }
-
-            if (!messageEl.querySelector('.copy-message-btn')) {
-                messageEl.appendChild(this.createMessageCopyButton(content));
-            }
-        }
-
-        this.messages.push({
+    finalizeMessage(messageId, data) {
+        const msgObj = {
             id: messageId,
             role: 'assistant',
-            content,
+            content: data.content || '',
+            reasoning: data.reasoning || '',
+            thinkingDurationMs: data.thinkingDurationMs || 0,
+            model: data.model || '',
+            elapsedMs: data.elapsedMs || 0,
             timestamp: Date.now()
-        });
+        };
+
+        const messageEl = document.getElementById(`msg-${messageId}`);
+        if (messageEl) {
+            const contentEl = messageEl.querySelector('.message-content');
+            if (contentEl) {
+                this.fillAssistantContent(contentEl, msgObj, false);
+                const answerEl = contentEl.querySelector('.answer-body') || contentEl;
+                Markdown.renderMermaidInElement(answerEl);
+            }
+
+            const oldFooter = messageEl.querySelector('.message-footer');
+            oldFooter?.remove();
+            messageEl.appendChild(this.createAssistantFooter(msgObj));
+        }
+
+        this.messages.push(msgObj);
+        this.scrollToBottom();
     },
 
-    // 渲染所有消息
+    renderErrorMessage(messageId, errorText) {
+        const messageEl = document.getElementById(`msg-${messageId}`);
+        if (!messageEl) return;
+
+        messageEl.classList.add('is-error');
+        const contentEl = messageEl.querySelector('.message-content');
+        if (contentEl) {
+            contentEl.innerHTML = '';
+
+            const box = document.createElement('div');
+            box.className = 'error-message-box';
+
+            const textEl = document.createElement('div');
+            textEl.className = 'error-message-text';
+            textEl.textContent = `❌ ${errorText}`;
+
+            const actions = document.createElement('div');
+            actions.className = 'error-message-actions';
+
+            const retryBtn = document.createElement('button');
+            retryBtn.type = 'button';
+            retryBtn.className = 'msg-action-btn primary';
+            retryBtn.textContent = '重试';
+            retryBtn.addEventListener('click', () => {
+                messageEl.remove();
+                this.runAssistantCompletion();
+            });
+
+            const configBtn = document.createElement('button');
+            configBtn.type = 'button';
+            configBtn.className = 'msg-action-btn';
+            configBtn.textContent = '检查模型配置';
+            configBtn.addEventListener('click', () => {
+                window.App?.openSettings?.('providers');
+            });
+
+            actions.append(retryBtn, configBtn);
+            box.append(textEl, actions);
+            contentEl.appendChild(box);
+        }
+
+        this.scrollToBottom(true);
+    },
+
+    createAssistantFooter(msg) {
+        const footer = document.createElement('div');
+        footer.className = 'message-footer';
+
+        const meta = document.createElement('span');
+        meta.className = 'message-meta-tag';
+        meta.textContent = msg.model || '';
+
+        const actions = document.createElement('div');
+        actions.className = 'message-footer-actions';
+
+        const copyBtn = document.createElement('button');
+        copyBtn.type = 'button';
+        copyBtn.className = 'msg-action-btn';
+        copyBtn.title = '复制 Markdown 内容';
+        copyBtn.textContent = '复制';
+        copyBtn.addEventListener('click', async () => {
+            try {
+                await navigator.clipboard.writeText(msg.content || '');
+                copyBtn.textContent = '已复制';
+                setTimeout(() => { copyBtn.textContent = '复制'; }, 1800);
+            } catch {
+                this.showToast('复制失败', 'error');
+            }
+        });
+
+        const regenBtn = document.createElement('button');
+        regenBtn.type = 'button';
+        regenBtn.className = 'msg-action-btn';
+        regenBtn.title = '重新生成回复';
+        regenBtn.textContent = '重试';
+        regenBtn.addEventListener('click', () => this.regenerateFromMessage(msg.id));
+
+        actions.append(copyBtn, regenBtn);
+        footer.append(meta, actions);
+        return footer;
+    },
+
+    renderCollapsedUserCard(container, msg) {
+        const title = msg.pageTitle || '当前页面';
+        const url = msg.pageUrl || '';
+        const shortUrl = url.length > 48 ? `${url.slice(0, 48)}…` : url;
+        const badgeText = msg.actionLabel || '快捷操作';
+
+        container.innerHTML = '';
+
+        const card = document.createElement('div');
+        card.className = 'message-link-card';
+
+        const header = document.createElement('div');
+        header.className = 'link-card-header';
+
+        const badge = document.createElement('span');
+        badge.className = 'link-action-badge';
+        badge.textContent = badgeText;
+
+        const toggleBtn = document.createElement('button');
+        toggleBtn.type = 'button';
+        toggleBtn.className = 'link-expand-btn';
+        toggleBtn.textContent = '查看提示词';
+
+        header.append(badge, toggleBtn);
+
+        const info = document.createElement('div');
+        info.className = 'link-info';
+
+        const titleEl = document.createElement('div');
+        titleEl.className = 'link-title';
+        titleEl.textContent = title;
+
+        const urlEl = document.createElement('div');
+        urlEl.className = 'link-url';
+        urlEl.textContent = shortUrl;
+
+        info.append(titleEl, urlEl);
+
+        const preview = document.createElement('pre');
+        preview.className = 'link-prompt-preview hidden';
+        preview.textContent = msg.content.length > 1500
+            ? `${msg.content.slice(0, 1500)}\n...（共 ${msg.content.length} 字）`
+            : msg.content;
+
+        toggleBtn.addEventListener('click', () => {
+            const expanded = !preview.classList.contains('hidden');
+            preview.classList.toggle('hidden', expanded);
+            toggleBtn.textContent = expanded ? '查看提示词' : '收起';
+        });
+
+        card.append(header, info, preview);
+        container.appendChild(card);
+    },
+
     renderMessages() {
-        // 先清空容器中的所有消息（保留结构）
         this.messagesContainer.innerHTML = '';
 
         if (this.messages.length === 0) {
@@ -405,89 +1090,19 @@ const Chat = {
             return;
         }
 
-        // 渲染历史消息
         this.messages.forEach(msg => {
-            const messageEl = document.createElement('div');
-            messageEl.className = `message ${msg.role}`;
-            messageEl.id = `msg-${msg.id}`;
-
-            const contentEl = document.createElement('div');
-            contentEl.className = 'message-content';
-
-            // 检查是否需要以卡片形式显示
-            if (msg.role === 'user' && msg.isCollapsed && msg.content.length > 100) {
-                this.renderCollapsedUserCard(contentEl, msg.pageTitle, msg.pageUrl);
-            } else {
-                contentEl.innerHTML = msg.role === 'assistant'
-                    ? Markdown.renderMessage(msg.content)
-                    : this.escapeHtml(msg.content);
-            }
-
-            messageEl.appendChild(contentEl);
-
-            // 为assistant消息添加复制按钮
-            if (msg.role === 'assistant') {
-                messageEl.appendChild(this.createMessageCopyButton(msg.content));
-            }
-
+            const messageEl = this.createMessageElement(msg, false);
             this.messagesContainer.appendChild(messageEl);
 
-            // 渲染 Mermaid 图表
             if (msg.role === 'assistant') {
-                Markdown.renderMermaidInElement(contentEl);
+                const answerEl = messageEl.querySelector('.answer-body') || messageEl.querySelector('.message-content');
+                if (answerEl) {
+                    Markdown.renderMermaidInElement(answerEl);
+                }
             }
         });
 
-        this.scrollToBottom();
-    },
-
-    // 清空对话
-    async clearChat() {
-        this.abortActiveRequest('对话已清空，已取消当前请求');
-        this.messages = [];
-        this.messagesContainer.innerHTML = ''; // 清空消息
-
-        this.renderWelcomeMessage();
-
-        // 按 URL 清除聊天历史
-        if (this.pageContent && this.pageContent.url) {
-            await Storage.clearChatHistoryByUrl(this.pageContent.url);
-        }
-    },
-
-    // 设置加载状态
-    setLoading(loading) {
-        this.isLoading = loading;
-        this.sendBtn.disabled = loading;
-        this.userInput.disabled = loading;
-    },
-
-    // 滚动到底部
-    scrollToBottom() {
-        requestAnimationFrame(() => {
-            this.messagesContainer.scrollTop = this.messagesContainer.scrollHeight;
-        });
-    },
-
-    // HTML 转义
-    escapeHtml(text) {
-        const div = document.createElement('div');
-        div.textContent = text;
-        return div.innerHTML;
-    },
-
-    // 刷新提供商配置
-    async refreshProvider() {
-        await this.loadProvider();
-    },
-
-    abortActiveRequest(reason = '') {
-        if (!this.activeRequest) {
-            return;
-        }
-
-        this.activeRequest.abortReason = reason;
-        this.activeRequest.controller.abort();
+        this.scrollToBottom(true);
     },
 
     renderWelcomeMessage() {
@@ -500,116 +1115,160 @@ const Chat = {
         welcomeIcon.alt = 'WebFly';
 
         const welcomeTitle = document.createElement('h3');
-        welcomeTitle.textContent = 'WebFly';
+        welcomeTitle.textContent = 'WebFly AI 网页助手';
 
         const welcomeText = document.createElement('p');
-        welcomeText.textContent = 'Ready to help';
+        welcomeText.className = 'welcome-subtitle';
 
-        welcomeDiv.append(welcomeIcon, welcomeTitle, welcomeText);
+        if (!this.currentProvider) {
+            welcomeText.textContent = '请先配置 DeepSeek 或通义千问 API Key 开始使用';
+            const setupBtn = document.createElement('button');
+            setupBtn.type = 'button';
+            setupBtn.className = 'btn-primary welcome-cta';
+            setupBtn.textContent = '立即配置模型';
+            setupBtn.addEventListener('click', () => {
+                window.App?.openSettings?.('providers');
+            });
+            welcomeDiv.append(welcomeIcon, welcomeTitle, welcomeText, setupBtn);
+        } else {
+            welcomeText.textContent = '直接提问当前网页内容，或点击下方快捷操作一键总结、翻译与画图';
+            const tip = document.createElement('div');
+            tip.className = 'welcome-tip';
+            tip.textContent = '提示：在网页上划选文字后右键也可直接调用 WebFly';
+            welcomeDiv.append(welcomeIcon, welcomeTitle, welcomeText, tip);
+        }
+
         this.messagesContainer.appendChild(welcomeDiv);
     },
 
-    renderCollapsedUserCard(container, pageTitle, pageUrl) {
-        const title = pageTitle || '页面内容';
-        const url = pageUrl || '';
-        const shortUrl = url.length > 50 ? `${url.slice(0, 50)}...` : url;
+    async clearChat() {
+        this.abortActiveRequest('对话已清空');
+        this.messages = [];
+        this.messagesContainer.innerHTML = '';
+        this.renderWelcomeMessage();
 
-        container.innerHTML = `
-            <div class="message-link-card">
-                <div class="link-icon">📄</div>
-                <div class="link-info">
-                    <div class="link-title">${this.escapeHtml(title)}</div>
-                    <div class="link-url">${this.escapeHtml(shortUrl)}</div>
-                </div>
-            </div>
-        `;
+        if (this.currentNormalizedUrl) {
+            await Storage.clearChatHistoryByUrl(this.currentNormalizedUrl);
+        }
+        this.showToast('已清空当前页面对话');
     },
 
-    createMessageCopyButton(content) {
-        const copyBtn = document.createElement('button');
-        copyBtn.className = 'copy-message-btn';
-        copyBtn.title = '复制内容';
-        copyBtn.innerHTML = `
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                <rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect>
-                <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path>
-            </svg>
-        `;
-        copyBtn.addEventListener('click', () => this.copyMessageContent(content, copyBtn));
-        return copyBtn;
-    },
-
-    // 复制页面内容
-    async copyPageContent() {
-        if (!this.pageContent) {
-            await this.loadPageInfo();
+    setLoading(loading) {
+        this.isLoading = loading;
+        this.userInput.disabled = loading;
+        if (window.QuickActions) {
+            QuickActions.setDisabled(loading);
         }
 
+        if (this.sendBtn) {
+            if (loading) {
+                this.sendBtn.classList.add('is-stop');
+                this.sendBtn.title = '停止生成';
+                this.sendBtn.innerHTML = `
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor">
+                        <rect x="6" y="6" width="12" height="12" rx="2"></rect>
+                    </svg>
+                `;
+            } else {
+                this.sendBtn.classList.remove('is-stop');
+                this.sendBtn.title = '发送消息';
+                this.sendBtn.innerHTML = `
+                    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2">
+                        <line x1="22" y1="2" x2="11" y2="13"></line>
+                        <polygon points="22 2 15 22 11 13 2 9 22 2"></polygon>
+                    </svg>
+                `;
+            }
+        }
+    },
+
+    isNearBottom() {
+        if (!this.messagesContainer) return true;
+        const { scrollTop, scrollHeight, clientHeight } = this.messagesContainer;
+        return scrollHeight - (scrollTop + clientHeight) < 80;
+    },
+
+    scrollToBottom(force = false) {
+        if (!this.messagesContainer) return;
+        if (!force && !this.isNearBottom()) return;
+        requestAnimationFrame(() => {
+            this.messagesContainer.scrollTop = this.messagesContainer.scrollHeight;
+        });
+    },
+
+    escapeHtml(text) {
+        const div = document.createElement('div');
+        div.textContent = text ?? '';
+        return div.innerHTML;
+    },
+
+    showToast(message, type = 'info') {
+        if (window.App?.showToast) {
+            window.App.showToast(message, type);
+        }
+    },
+
+    // ===== 顶部页面工具操作 =====
+
+    async copyPageContent() {
         if (!this.pageContent) {
+            await this.loadPageInfo({ forceExtract: true });
+        }
+        if (!this.pageContent || this.pageContent.restricted || !this.pageContent.content) {
             this.showCopyFeedback(this.copyPageBtn, false);
+            this.showToast('当前页面没有可复制的正文', 'error');
             return;
         }
 
-        const content = `页面标题：${this.pageContent.title || '未知'}\n页面链接：${this.pageContent.url || '未知'}\n页面内容：${this.pageContent.content || '无内容'}`;
-
+        const content = `页面标题：${this.pageContent.title || '未知'}\n页面链接：${this.pageContent.url || '未知'}\n\n${this.pageContent.content}`;
         try {
             await navigator.clipboard.writeText(content);
             this.showCopyFeedback(this.copyPageBtn, true);
-        } catch (err) {
-            console.error('复制失败:', err);
+            this.showToast('已复制提取的页面正文');
+        } catch {
             this.showCopyFeedback(this.copyPageBtn, false);
         }
     },
 
-    // 复制当前页面标题和链接
     async copyPageTitleAndUrl() {
         if (!this.pageContent) {
             await this.loadPageInfo();
         }
-
-        if (!this.pageContent) {
+        if (!this.pageContent?.url) {
             this.showCopyFeedback(this.copyLinkBtn, false);
             return;
         }
 
-        const title = this.pageContent.title || '未知页面';
-        const url = this.pageContent.url || '';
-        const content = `${title}\n${url}`;
-
+        const content = `${this.pageContent.title || '未知页面'}\n${this.pageContent.url}`;
         try {
             await navigator.clipboard.writeText(content);
             this.showCopyFeedback(this.copyLinkBtn, true);
-        } catch (err) {
-            console.error('复制标题和链接失败:', err);
+            this.showToast('已复制标题和链接');
+        } catch {
             this.showCopyFeedback(this.copyLinkBtn, false);
         }
     },
 
-    // 复制当前页面 Markdown 链接
     async copyPageMarkdownLink() {
         if (!this.pageContent) {
             await this.loadPageInfo();
         }
-
-        if (!this.pageContent) {
+        if (!this.pageContent?.url) {
             this.showCopyFeedback(this.copyMarkdownLinkBtn, false);
             return;
         }
 
         const title = this.escapeMarkdownLinkText(this.pageContent.title || '未知页面');
-        const url = this.pageContent.url || '';
-        const content = `[${title}](<${url}>)`;
-
+        const content = `[${title}](<${this.pageContent.url}>)`;
         try {
             await navigator.clipboard.writeText(content);
             this.showCopyFeedback(this.copyMarkdownLinkBtn, true);
-        } catch (err) {
-            console.error('复制 Markdown 链接失败:', err);
+            this.showToast('已复制 Markdown 链接');
+        } catch {
             this.showCopyFeedback(this.copyMarkdownLinkBtn, false);
         }
     },
 
-    // 下载当前页面图标
     async downloadPageIcon() {
         if (!this.pageContent) {
             await this.loadPageInfo();
@@ -618,14 +1277,13 @@ const Chat = {
         const iconUrl = this.getPageIconUrl();
         if (!iconUrl || !this.downloadIconBtn) {
             this.showDownloadFeedback(this.downloadIconBtn, false);
+            this.showToast('无法获取该页面图标', 'error');
             return;
         }
 
         try {
             const response = await fetch(iconUrl);
-            if (!response.ok) {
-                throw new Error(`HTTP ${response.status}`);
-            }
+            if (!response.ok) throw new Error(`HTTP ${response.status}`);
 
             const blob = await response.blob();
             const downloadUrl = URL.createObjectURL(blob);
@@ -636,9 +1294,10 @@ const Chat = {
 
             setTimeout(() => URL.revokeObjectURL(downloadUrl), 1000);
             this.showDownloadFeedback(this.downloadIconBtn, true);
-        } catch (err) {
-            console.error('下载图标失败:', err);
+            this.showToast('站点图标已开始下载');
+        } catch {
             this.showDownloadFeedback(this.downloadIconBtn, false);
+            this.showToast('图标下载失败', 'error');
         }
     },
 
@@ -646,15 +1305,10 @@ const Chat = {
         if (this.pageContent?.favIconUrl) {
             return this.pageContent.favIconUrl;
         }
-
-        if (!this.pageContent?.url) {
-            return '';
-        }
-
+        if (!this.pageContent?.url) return '';
         try {
             return new URL('/favicon.ico', this.pageContent.url).toString();
-        } catch (error) {
-            console.error('构建图标地址失败:', error);
+        } catch {
             return '';
         }
     },
@@ -666,14 +1320,10 @@ const Chat = {
     },
 
     getPageHostName() {
-        if (!this.pageContent?.url) {
-            return 'current-tab';
-        }
-
+        if (!this.pageContent?.url) return 'current-tab';
         try {
             return new URL(this.pageContent.url).hostname.replace(/^www\./, '') || 'current-tab';
-        } catch (error) {
-            console.error('解析页面域名失败:', error);
+        } catch {
             return 'current-tab';
         }
     },
@@ -689,37 +1339,19 @@ const Chat = {
             'image/x-icon': 'ico',
             'image/vnd.microsoft.icon': 'ico'
         };
-
-        if (mimeToExtensionMap[mimeType]) {
-            return mimeToExtensionMap[mimeType];
-        }
-
+        if (mimeToExtensionMap[mimeType]) return mimeToExtensionMap[mimeType];
         try {
             const pathname = new URL(iconUrl).pathname;
             const match = pathname.match(/\.([a-z0-9]+)$/i);
-            if (match) {
-                return match[1].toLowerCase();
-            }
-        } catch (error) {
-            console.error('解析图标扩展名失败:', error);
+            if (match) return match[1].toLowerCase();
+        } catch {
+            // ignore
         }
-
         return 'ico';
     },
 
-    // 复制消息内容
-    async copyMessageContent(content, button) {
-        try {
-            await navigator.clipboard.writeText(content);
-            this.showCopyFeedback(button, true);
-        } catch (err) {
-            console.error('复制失败:', err);
-            this.showCopyFeedback(button, false);
-        }
-    },
-
     escapeMarkdownLinkText(text) {
-        return text.replace(/([\\\[\]])/g, '\\$1');
+        return text.replace(/([\\[\]])/g, '\\$1');
     },
 
     showCopyFeedback(button, success) {
@@ -730,41 +1362,33 @@ const Chat = {
         this.showButtonFeedback(button, success, '已下载', '下载失败');
     },
 
-    // 显示按钮反馈
     showButtonFeedback(button, success, successTitle, errorTitle) {
-        if (!button) {
-            return;
+        if (!button) return;
+        const originalHTML = button.dataset.origHtml || button.innerHTML;
+        const originalTitle = button.dataset.origTitle || button.title;
+        button.dataset.origHtml = originalHTML;
+        button.dataset.origTitle = originalTitle;
+
+        if (button._feedbackTimer) {
+            clearTimeout(button._feedbackTimer);
         }
 
-        const originalHTML = button.innerHTML;
-        const originalTitle = button.title;
-
         if (success) {
-            button.innerHTML = `
-                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                    <polyline points="20 6 9 17 4 12"></polyline>
-                </svg>
-            `;
+            button.innerHTML = `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><polyline points="20 6 9 17 4 12"></polyline></svg>`;
             button.title = successTitle;
             button.style.color = '#10b981';
         } else {
-            button.innerHTML = `
-                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                    <line x1="18" y1="6" x2="6" y2="18"></line>
-                    <line x1="6" y1="6" x2="18" y2="18"></line>
-                </svg>
-            `;
+            button.innerHTML = `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>`;
             button.title = errorTitle;
             button.style.color = '#ef4444';
         }
 
-        setTimeout(() => {
+        button._feedbackTimer = setTimeout(() => {
             button.innerHTML = originalHTML;
             button.title = originalTitle;
             button.style.color = '';
-        }, 2000);
+        }, 1800);
     }
 };
 
-// 导出
 window.Chat = Chat;
