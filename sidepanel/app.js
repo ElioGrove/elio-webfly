@@ -204,8 +204,7 @@ const App = {
             }
             await Storage.clearAllChatHistory();
             if (window.Chat) {
-                Chat.messages = [];
-                Chat.renderMessages();
+                Chat.resetConversation();
             }
             this.showToast('已清空全部本地对话历史');
         });

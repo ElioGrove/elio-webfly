@@ -12,6 +12,8 @@ const Chat = {
     sessionThinkingOverride: null, // null | 'on' | 'off'
     activeRequest: null,
     loadSequence: 0,
+    pageLoading: false,
+    pendingHistory: null,
     contextMaxChars: 24000,
     pendingRenderFrame: null,
 
@@ -44,9 +46,6 @@ const Chat = {
 
         this.contextMaxChars = await Storage.getContextMaxChars();
         await this.loadProvider();
-        await this.loadPageInfo({ forceReloadHistory: true });
-        await this.consumePendingContextAction();
-
         // 监听当前窗口标签页切换
         chrome.tabs.onActivated.addListener((activeInfo) => {
             chrome.windows.getCurrent((win) => {
@@ -73,6 +72,8 @@ const Chat = {
                 this.handleContextMenuAction(message.payload);
             }
         });
+        await this.loadPageInfo({ forceReloadHistory: true });
+        await this.consumePendingContextAction();
     },
 
     bindEvents() {
@@ -326,6 +327,7 @@ const Chat = {
 
     async loadPageInfo(options = {}) {
         const seq = ++this.loadSequence;
+        this.pageLoading = true;
         try {
             const response = await chrome.runtime.sendMessage({ type: 'GET_PAGE_CONTENT' });
             if (seq !== this.loadSequence) return;
@@ -333,9 +335,7 @@ const Chat = {
             if (response && response.success && response.data) {
                 const data = response.data;
                 const newNormalizedUrl = Storage.normalizeUrlForHistory(data.url || '');
-                const urlChanged = Boolean(
-                    this.currentNormalizedUrl && newNormalizedUrl && this.currentNormalizedUrl !== newNormalizedUrl
-                );
+                const urlChanged = this.currentNormalizedUrl !== newNormalizedUrl;
 
                 if (urlChanged) {
                     this.abortActiveRequest('页面已切换，已取消当前请求');
@@ -344,21 +344,24 @@ const Chat = {
                 this.pageContent = data;
                 this.renderPageContextCard(data);
 
-                if (urlChanged || options.forceReloadHistory || !this.currentNormalizedUrl) {
+                if (urlChanged || options.forceReloadHistory) {
                     this.currentNormalizedUrl = newNormalizedUrl;
                     await this.loadHistory();
+                } else if (this.pendingHistory) {
+                    await this.pendingHistory;
                 }
             } else {
-                const errorMessage = response?.error || '无法获取当前标签页信息';
-                this.pageContent = null;
-                this.pageTitle.textContent = '无法获取页面信息';
-                this.pageMeta.textContent = errorMessage;
+                throw new Error(response?.error || '无法获取当前标签页信息');
             }
         } catch (error) {
             if (seq !== this.loadSequence) return;
+            this.resetConversation();
+            this.currentNormalizedUrl = '';
             this.pageContent = null;
             this.pageTitle.textContent = '无法获取页面信息';
             this.pageMeta.textContent = error?.message || '';
+        } finally {
+            if (seq === this.loadSequence) this.pageLoading = false;
         }
     },
 
@@ -431,11 +434,15 @@ const Chat = {
         }
 
         await this.loadPageInfo({ forceExtract: true });
+        const page = this.pageContent;
+        if (!page || this.pageLoading || (payload.pageUrl &&
+            Storage.normalizeUrlForHistory(payload.pageUrl) !== this.currentNormalizedUrl)) return;
         if (payload.selectionText && this.pageContent) {
             this.pageContent.selectedText = payload.selectionText;
         }
 
         const prompts = await Storage.getPrompts();
+        if (page !== this.pageContent || this.pageLoading) return;
         let targetPrompt = prompts.find(p => p.id === payload.promptId);
 
         if (!targetPrompt) {
@@ -463,12 +470,22 @@ const Chat = {
 
     // ===== 历史记录 =====
 
+    resetConversation() {
+        this.abortActiveRequest('对话已切换');
+        this.pendingHistory = null;
+        this.messages = [];
+        this.renderMessages();
+    },
+
     async loadHistory() {
-        if (this.currentNormalizedUrl) {
-            this.messages = await Storage.getChatHistoryByUrl(this.currentNormalizedUrl);
-        } else {
-            this.messages = [];
-        }
+        this.resetConversation();
+        if (!this.currentNormalizedUrl) return;
+        const read = Storage.getChatHistoryByUrl(this.currentNormalizedUrl);
+        this.pendingHistory = read;
+        const messages = await read;
+        if (this.pendingHistory !== read) return;
+        this.pendingHistory = null;
+        this.messages = messages;
         this.renderMessages();
     },
 
@@ -511,11 +528,9 @@ const Chat = {
     async sendMessage(content = null, meta = {}) {
         const text = (content ?? this.userInput.value).trim();
         if (!text || this.isLoading) return;
-
-        // 清空输入框
-        if (content === null) {
-            this.userInput.value = '';
-            this.userInput.style.height = 'auto';
+        if (this.pageLoading) {
+            this.showToast('正在切换页面，请稍后发送');
+            return;
         }
 
         // 检查提供商配置
@@ -525,6 +540,10 @@ const Chat = {
             return;
         }
 
+        if (content === null) {
+            this.userInput.value = '';
+            this.userInput.style.height = 'auto';
+        }
         const isCollapsed = Boolean(meta.isCollapsed);
         const actionLabel = meta.actionLabel || '';
 
@@ -599,13 +618,12 @@ const Chat = {
             if (isSettled) return;
             isSettled = true;
             if (idleTimer) clearTimeout(idleTimer);
+            if (this.activeRequest !== requestState) return;
             if (this.pendingRenderFrame) {
                 cancelAnimationFrame(this.pendingRenderFrame);
                 this.pendingRenderFrame = null;
             }
-            if (this.activeRequest?.id === requestId) {
-                this.activeRequest = null;
-            }
+            this.activeRequest = null;
             handler();
         };
 
@@ -716,13 +734,20 @@ const Chat = {
 
     abortActiveRequest(reason = '') {
         if (!this.activeRequest) return;
-        this.activeRequest.abortReason = reason;
-        this.activeRequest.controller.abort();
+        const previous = this.activeRequest;
+        this.activeRequest = null;
+        if (this.pendingRenderFrame) {
+            cancelAnimationFrame(this.pendingRenderFrame);
+            this.pendingRenderFrame = null;
+        }
+        previous.abortReason = reason;
+        previous.controller.abort();
+        this.setLoading(false);
     },
 
     // 从指定助手消息重新生成（若未指定则重新生成最后一条）
     async regenerateFromMessage(targetMessageId = null) {
-        if (this.isLoading) return;
+        if (this.isLoading || this.pageLoading) return;
         if (this.messages.length === 0) return;
 
         if (targetMessageId) {
@@ -775,6 +800,7 @@ const Chat = {
         }
 
         const freshSelection = await this.fetchFreshSelectedText();
+        if (pageContent !== this.pageContent || this.pageLoading) return;
         const selectedText = freshSelection || pageContent?.selectedText || '';
         const rawPageText = pageContent?.content || '';
         const pageText = rawPageText
@@ -1142,10 +1168,7 @@ const Chat = {
     },
 
     async clearChat() {
-        this.abortActiveRequest('对话已清空');
-        this.messages = [];
-        this.messagesContainer.innerHTML = '';
-        this.renderWelcomeMessage();
+        this.resetConversation();
 
         if (this.currentNormalizedUrl) {
             await Storage.clearChatHistoryByUrl(this.currentNormalizedUrl);
