@@ -59,7 +59,7 @@ const Markdown = {
             mermaid.initialize({
                 startOnLoad: false,
                 theme: targetTheme,
-                securityLevel: 'loose',
+                securityLevel: 'strict',
                 suppressErrorRendering: true,
                 flowchart: {
                     htmlLabels: true
